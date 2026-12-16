@@ -1,9 +1,9 @@
 'use strict';
 /**
  * 演示用本地服务：网站 :5173、API :3000
- * 用法: node scripts/demo-services.cjs
+ * 用法: npm run demo
  */
-const http = require('node:http');
+import http from 'node:http';
 
 const site = http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });

@@ -1,10 +1,10 @@
 'use strict';
 /**
  * 校验 cloudflared 二进制能被正确解析并执行（CI 与本地排障用）
- * 用法: node scripts/verify-setup.cjs
+ * 用法: npm run verify
  */
-const { execFileSync } = require('node:child_process');
-const { resolveBinary, resourceRoot } = require('../dist-electron/tunnel');
+import { execFileSync } from 'node:child_process';
+import { resolveBinary, resourceRoot } from '../dist-electron/tunnel';
 
 const bin = resolveBinary();
 if (!bin) {

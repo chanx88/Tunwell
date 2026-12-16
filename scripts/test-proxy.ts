@@ -3,8 +3,8 @@
  * 离线单元测试：本地反向代理路由逻辑（不依赖 cloudflared / 外网）
  * 用法: npm test
  */
-const http = require('node:http');
-const { startProxy, matchRoute } = require('../dist-electron/proxy');
+import http from 'node:http';
+import { startProxy, matchRoute } from '../dist-electron/proxy';
 
 let failed = 0;
 function check(cond, msg) {
@@ -17,7 +17,7 @@ function check(cond, msg) {
 }
 
 function upstream(port, name) {
-  return new Promise((resolve) => {
+  return new Promise<any>((resolve) => {
     const server = http.createServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
@@ -35,7 +35,7 @@ function upstream(port, name) {
 }
 
 function get(url) {
-  return new Promise((resolve, reject) => {
+  return new Promise<{ status: number; body: string }>((resolve, reject) => {
     const req = http.get(url, { timeout: 8000 }, (res) => {
       let body = '';
       res.on('data', (c) => (body += c));
@@ -62,7 +62,7 @@ function get(url) {
 
   const site = await upstream(15181, 'site');
   const api = await upstream(13081, 'api');
-  const proxy = await startProxy({
+  const proxy: any = await startProxy({
     port: 18081,
     routes: [
       { path: '/', target: 'http://127.0.0.1:15181', stripPrefix: false },
@@ -91,7 +91,7 @@ function get(url) {
     check(j.service === 'site' && j.url === '/a/b?k=v', 'stripPrefix 剥离前缀并保留 query');
 
     // 端口占用自动顺延
-    const proxy2 = await startProxy({
+    const proxy2: any = await startProxy({
       port: 18081,
       routes: [{ path: '/', target: 'http://127.0.0.1:15181', stripPrefix: false }],
     });

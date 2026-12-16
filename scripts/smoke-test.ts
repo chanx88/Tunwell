@@ -3,14 +3,15 @@
  * 冒烟测试：不启动 Electron，直接验证「本地反代 + cloudflared Quick Tunnel」整条链路
  * 用法: npm run smoke
  */
-const http = require('node:http');
-const { startProxy } = require('../dist-electron/proxy');
-const { startTunnel } = require('../dist-electron/tunnel');
+import http from 'node:http';
+import https from 'node:https';
+import { startProxy } from '../dist-electron/proxy';
+import { startTunnel } from '../dist-electron/tunnel';
 
 const seen = { site: [], api: [] };
 
 function upstream(port, name, record) {
-  return new Promise((resolve) => {
+  return new Promise<any>((resolve) => {
     const server = http.createServer((req, res) => {
       record.push({ url: req.url, host: req.headers.host, xff: req.headers['x-forwarded-for'] });
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -21,8 +22,8 @@ function upstream(port, name, record) {
 }
 
 function get(url) {
-  const mod = url.startsWith('https:') ? require('node:https') : http;
-  return new Promise((resolve, reject) => {
+  const mod = url.startsWith('https:') ? https : http;
+  return new Promise<{ status: number; body: string }>((resolve, reject) => {
     const req = mod.get(url, { timeout: 25000 }, (res) => {
       let body = '';
       res.on('data', (c) => (body += c));

@@ -4,19 +4,17 @@
  * 产物: resources/bin/<platform>-<arch>/cloudflared[.exe]
  *
  * 用法:
- *   node scripts/fetch-cloudflared.mjs                    # 当前平台 + 架构
- *   node scripts/fetch-cloudflared.mjs --force            # 强制重新下载
- *   node scripts/fetch-cloudflared.mjs --all              # 下载全部支持的平台（跨平台打包用）
- *   node scripts/fetch-cloudflared.mjs --platform=win32 --arch=x64
- *   node scripts/fetch-cloudflared.mjs --skip-download    # 不下载，仅校验本地已有文件
+ *   npm run setup                    # 当前平台 + 架构
+ *   npm run setup -- --force            # 强制重新下载
+ *   npm run setup -- --all              # 下载全部支持的平台（跨平台打包用）
+ *   npm run setup -- --platform=win32 --arch=x64
+ *   npm run setup -- --skip-download    # 不下载，仅校验本地已有文件
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const BIN_ROOT = path.join(ROOT, 'resources', 'bin');
 
@@ -97,7 +95,7 @@ function printManualHelp(platform, arch, reason) {
   console.error(`[setup]   1. 下载: ${url}`);
   console.error(`[setup]   2. 放置到: ${binaryPath(platform, arch)}`);
   if (platform !== 'win32') console.error(`[setup]   3. 执行: chmod +x "${binaryPath(platform, arch)}"`);
-  console.error('[setup]   4. 执行: node scripts/fetch-cloudflared.mjs --skip-download');
+  console.error('[setup]   4. 执行: npm run setup --skip-download');
 }
 
 async function downloadBuffer(url, timeoutMs) {

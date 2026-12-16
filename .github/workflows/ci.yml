@@ -41,7 +41,7 @@ jobs:
         run: npm run build:electron
 
       - name: Verify cloudflared binary resolution
-        run: node scripts/verify-setup.cjs
+        run: npm run verify
 
       - name: Build app
         run: npm run build

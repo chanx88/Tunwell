@@ -1,15 +1,17 @@
 'use strict';
 /**
  * 生成应用图标资源（纯 Node 绘制，无第三方依赖）
- * 用法: node scripts/gen-tray-icon.cjs   （或 npm run icons）
+ * 用法: npm run icons
  * 产出（resources/icons/）:
  *   trayTemplate.png / trayTemplate@2x.png  macOS 菜单栏模板图（黑色 + alpha，自动适配浅/深色）
  *   tray.png / tray@2x.png                  Windows / Linux 托盘彩色图标
  *   icon.png                                512x512 应用图标（electron-builder 自动转 icns/ico）
  */
-const fs = require('node:fs');
-const path = require('node:path');
-const zlib = require('node:zlib');
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
 
 const ROOT = path.resolve(__dirname, '..');
 const OUT_DIR = path.join(ROOT, 'resources', 'icons');
@@ -125,7 +127,7 @@ const TEMPLATE = { shape: 'circle', bg: null, fg: [0, 0, 0] };
 const COLORED = { shape: 'circle', bg: [47, 111, 237], fg: [255, 255, 255] };
 const APP_ICON = { shape: 'rounded', bg: [47, 111, 237], fg: [255, 255, 255] };
 
-const files = [
+const files: Array<[string, number, any]> = [
   ['trayTemplate.png', 16, TEMPLATE],
   ['trayTemplate@2x.png', 32, TEMPLATE],
   ['tray.png', 32, COLORED],
@@ -169,8 +171,6 @@ fs.writeFileSync(path.join(OUT_DIR, 'icon.ico'), ico);
 console.log('生成', path.join('resources/icons', 'icon.ico'), `(${icoSizes.join('/')})`);
 
 /* ---------- macOS .icns（用系统自带 iconutil；非 macOS 或缺少工具时跳过） ---------- */
-const { execFileSync } = require('node:child_process');
-const os = require('node:os');
 
 function buildIcns() {
   if (process.platform !== 'darwin') return false;
@@ -178,7 +178,7 @@ function buildIcns() {
   try {
     const iconset = path.join(tmp, 'AppIcon.iconset');
     fs.mkdirSync(iconset, { recursive: true });
-    const specs = [
+    const specs: Array<[string, number]> = [
       ['icon_16x16.png', 16],
       ['icon_16x16@2x.png', 32],
       ['icon_32x32.png', 32],
