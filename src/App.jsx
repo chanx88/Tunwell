@@ -227,8 +227,8 @@ export default function App() {
               {status === 'error' ? '重新启动隧道' : '启动隧道'}
             </button>
           ) : (
-            <button className="btn btn-danger btn-lg" onClick={handleStop} disabled={busy}>
-              {status === 'starting' ? '正在获取公网地址…' : '停止隧道'}
+            <button className="btn btn-danger btn-lg" onClick={handleStop} disabled={status === 'stopping'}>
+              {status === 'starting' ? '取消启动' : '停止隧道'}
             </button>
           )}
           <div className="action-meta">
@@ -237,7 +237,7 @@ export default function App() {
                 本地反代 <code>http://127.0.0.1:{proxyPort}</code>
               </span>
             )}
-            {status === 'starting' && <span>正在启动本地代理与 cloudflared 隧道…</span>}
+            {status === 'starting' && <span>正在启动本地代理与 cloudflared 隧道…（遇到 Cloudflare 限流会自动等待重试）</span>}
             {status === 'stopped' && <span>启动后将会生成一个临时公网地址</span>}
           </div>
         </section>

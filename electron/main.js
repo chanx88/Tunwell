@@ -31,6 +31,10 @@ let tunnelHandle = null;
 let caffeinateProc = null;
 let powerBlockerId = null;
 let isQuitting = false;
+let retryWait = null; // 限流自动重试的等待句柄 { timer, cancel }
+
+// Cloudflare Quick Tunnel 429 限流后的自动重试等待（毫秒）
+const RATE_LIMIT_RETRY_DELAYS = [30000, 60000, 90000];
 
 const runtime = {
   status: 'stopped', // stopped | starting | running | stopping | error
@@ -264,7 +268,7 @@ function updateTrayMenu() {
     { type: 'separator' },
     { label: '显示主窗口', click: showWindow },
     { label: '启动隧道', enabled: !running && !busy, click: () => startFlow(loadConfig()) },
-    { label: '停止隧道', enabled: running, click: () => stopFlow() },
+    { label: '停止隧道', enabled: running || runtime.status === 'starting', click: () => stopFlow() },
     { label: '复制公网地址', enabled: !!runtime.publicUrl, click: () => clipboard.writeText(runtime.publicUrl || '') },
     { type: 'separator' },
     {
@@ -278,9 +282,32 @@ function updateTrayMenu() {
   tray.setContextMenu(menu);
 }
 
+/* ---------------- 限流自动重试 ---------------- */
+
+function sleepRetry(ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      retryWait = null;
+      resolve(true);
+    }, ms);
+    retryWait = {
+      cancel: () => {
+        clearTimeout(timer);
+        retryWait = null;
+        resolve(false);
+      },
+    };
+  });
+}
+
+function cancelRetryWait() {
+  if (retryWait) retryWait.cancel();
+}
+
 /* ---------------- 生命周期 ---------------- */
 
 function cleanup() {
+  cancelRetryWait();
   stopSleepGuard();
   if (tunnelHandle) {
     tunnelHandle.stop();
@@ -318,24 +345,56 @@ async function startFlow(rawConfig) {
     });
     setRuntime({ proxyPort: proxyHandle.port });
 
-    const tunnel = await startTunnel({
-      localUrl: `http://127.0.0.1:${proxyHandle.port}`,
-      protocol: cfg.protocol,
-      onLog: pushLog,
-      onExit: (code, signal) => {
-        if (runtime.status === 'running') {
-          pushLog(`[tunnel] cloudflared 意外退出 (code=${code}, signal=${signal})`);
-          cleanup();
-          setRuntime({
-            status: 'error',
-            error: '隧道进程意外退出，请重新启动',
-            publicUrl: null,
-            proxyPort: null,
-          });
-          notify('Tunwell', '隧道已断开，公网地址失效');
+    let tunnel = null;
+    let retries = 0;
+    for (;;) {
+      try {
+        tunnel = await startTunnel({
+          localUrl: `http://127.0.0.1:${proxyHandle.port}`,
+          protocol: cfg.protocol,
+          onLog: pushLog,
+          onExit: (code, signal) => {
+            if (runtime.status === 'running') {
+              pushLog(`[tunnel] cloudflared 意外退出 (code=${code}, signal=${signal})`);
+              cleanup();
+              setRuntime({
+                status: 'error',
+                error: '隧道进程意外退出，请重新启动',
+                publicUrl: null,
+                proxyPort: null,
+              });
+              notify('Tunwell', '隧道已断开，公网地址失效');
+            }
+          },
+        });
+        break;
+      } catch (err) {
+        // 仅对 Cloudflare 429 限流做自动退避重试；用户中途停止则直接取消
+        if (err.code === 'RATE_LIMITED' && retries < RATE_LIMIT_RETRY_DELAYS.length && runtime.status === 'starting') {
+          const delay = RATE_LIMIT_RETRY_DELAYS[retries];
+          retries += 1;
+          const secs = Math.round(delay / 1000);
+          const note = `Cloudflare 临时限流（HTTP 429），${secs} 秒后自动重试（第 ${retries}/${RATE_LIMIT_RETRY_DELAYS.length} 次）`;
+          pushLog(`[tunnel] ${note}`);
+          setRuntime({ error: note });
+          const keepGoing = await sleepRetry(delay);
+          if (!keepGoing || runtime.status !== 'starting') {
+            const cancelled = new Error('已取消启动');
+            cancelled.cancelled = true;
+            throw cancelled;
+          }
+          setRuntime({ error: null });
+          pushLog(`[tunnel] 第 ${retries} 次重试申请临时隧道…`);
+          continue;
         }
-      },
-    });
+        if (err.code === 'RATE_LIMITED' && retries >= RATE_LIMIT_RETRY_DELAYS.length) {
+          const exhausted = new Error('Cloudflare 临时限流（HTTP 429），已自动重试 3 次仍未恢复，请等待 1~2 分钟后手动重试');
+          exhausted.code = 'RATE_LIMITED';
+          throw exhausted;
+        }
+        throw err;
+      }
+    }
     tunnelHandle = tunnel;
 
     setRuntime({ status: 'running', publicUrl: tunnel.url, error: null });
@@ -343,6 +402,7 @@ async function startFlow(rawConfig) {
     pushLog(`[tunnel] 公网地址: ${tunnel.url}`);
     notify('Tunwell 已启动', tunnel.url);
   } catch (err) {
+    if (err && err.cancelled) return snapshot();
     pushLog(`[error] ${err.message}`);
     cleanup();
     setRuntime({ status: 'error', error: err.message, publicUrl: null, proxyPort: null });

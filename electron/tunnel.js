@@ -120,7 +120,9 @@ function startTunnel({ localUrl, protocol = 'http2', timeoutMs = 45000, onLog, o
       } catch {
         /* ignore */
       }
-      reject(new Error(`获取公网地址超时（${Math.round(timeoutMs / 1000)}s）`));
+      const err = new Error(`获取公网地址超时（${Math.round(timeoutMs / 1000)}s）`);
+      err.code = 'TIMEOUT';
+      reject(err);
     }, timeoutMs);
 
     child.stdout.on('data', handleChunk);
@@ -139,12 +141,17 @@ function startTunnel({ localUrl, protocol = 'http2', timeoutMs = 45000, onLog, o
         settled = true;
         const joined = tail.join('\n');
         let msg = `cloudflared 提前退出 (code=${code}, signal=${signal})`;
+        let code2 = 'EXIT';
         if (/\b429\b|Too Many Requests/i.test(joined)) {
           msg = 'Cloudflare 临时限流（HTTP 429），请等待 1~2 分钟后重试';
+          code2 = 'RATE_LIMITED';
         } else if (/failed to request quick Tunnel|Tunnelstore/i.test(joined)) {
           msg = '向 Cloudflare 申请临时隧道失败，请检查网络后重试';
+          code2 = 'TUNNELSTORE';
         }
-        reject(new Error(msg));
+        const err = new Error(msg);
+        err.code = code2;
+        reject(err);
         return;
       }
       if (!stopped) onExit?.(code, signal);
