@@ -46,3 +46,5 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          # Ubuntu 24.04 runner 无 libfuse2，让 AppImage 工具解包后直接运行
+          APPIMAGE_EXTRACT_AND_RUN: '1'
