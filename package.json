@@ -15,6 +15,7 @@
     "icons": "tsx scripts/gen-tray-icon.ts",
     "verify": "tsx scripts/verify-setup.ts",
     "build:electron": "tsc -p tsconfig.electron.json",
+    "pretypecheck": "npm run build:electron",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.electron.json && tsc --noEmit -p tsconfig.scripts.json",
     "predev": "npm run build:electron",
     "dev": "concurrently -k -n vite,electron -c cyan,green \"vite\" \"wait-on tcp:127.0.0.1:5273 && tsx scripts/start-electron.ts\"",

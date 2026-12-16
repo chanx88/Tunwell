@@ -34,11 +34,11 @@ jobs:
       - name: Fetch cloudflared for this platform
         run: npm run setup
 
-      - name: Type check (TypeScript)
-        run: npm run typecheck
-
       - name: Compile Electron TypeScript
         run: npm run build:electron
+
+      - name: Type check (TypeScript)
+        run: npm run typecheck
 
       - name: Verify cloudflared binary resolution
         run: npm run verify
