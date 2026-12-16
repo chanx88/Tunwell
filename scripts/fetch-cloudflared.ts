@@ -73,12 +73,16 @@ function binaryPath(platform, arch) {
   return path.join(targetDir(platform, arch), exeName(platform));
 }
 
-function verifyBinary(file, platform) {
+function verifyBinary(file, platform, arch) {
   if (!fs.existsSync(file)) return null;
   const size = fs.statSync(file).size;
   if (size < 1024 * 1024) return null;
-  // 只有当前平台的二进制才能在本机执行校验
-  if (platform !== process.platform) return `size ${(size / 1024 / 1024).toFixed(1)}MB（跨平台文件，未执行校验）`;
+  // 只有当前平台「且当前架构」的二进制才能在本机执行校验。
+  // 交叉编译时（如 Intel runner 上下载 darwin-arm64），执行异架构二进制会失败，
+  // 因此只做体积校验——CI 上由 electron-builder 交叉打包使用该二进制。
+  if (platform !== process.platform || arch !== process.arch) {
+    return `size ${(size / 1024 / 1024).toFixed(1)}MB（跨平台/跨架构文件，未执行校验）`;
+  }
   try {
     const out = execFileSync(file, ['--version'], { encoding: 'utf8', timeout: 10000 });
     return out.trim().split('\n')[0];
@@ -144,7 +148,7 @@ async function fetchOne(platform, arch, release) {
   const versionFile = path.join(dir, '.cloudflared-version');
 
   // 已有且可用 → 跳过
-  const existing = verifyBinary(dest, platform);
+  const existing = verifyBinary(dest, platform, arch);
   if (existing && !FORCE) {
     log(`[${key}] 已安装: ${existing}`);
     return { ok: true };
@@ -192,7 +196,7 @@ async function fetchOne(platform, arch, release) {
     }
     if (platform !== 'win32') fs.chmodSync(dest, 0o755);
 
-    const version = verifyBinary(dest, platform);
+    const version = verifyBinary(dest, platform, arch);
     if (!version) throw new Error('二进制校验失败');
     if (!tagName) {
       // 从 "cloudflared version 2026.12.0 (built ...)" 里提取版本号
@@ -224,7 +228,7 @@ async function main() {
     wanted = [{ platform: process.platform, arch: process.arch }];
   }
 
-  const needNetwork = wanted.some(({ platform, arch }) => FORCE || !verifyBinary(binaryPath(platform, arch), platform));
+  const needNetwork = wanted.some(({ platform, arch }) => FORCE || !verifyBinary(binaryPath(platform, arch), platform, arch));
 
   let release = null;
   if (needNetwork && !SKIP_DOWNLOAD) {
