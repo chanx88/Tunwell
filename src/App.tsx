@@ -5,7 +5,15 @@ import type { AppConfig, RuntimeState, Route, Protocol, UpdateState, TokenStatus
 const EMPTY_RUNTIME: RuntimeState = { status: 'stopped', publicUrl: null, proxyPort: null, error: null, logs: [] };
 const EMPTY_UPDATE: UpdateState = {
   status: 'idle', version: null, notes: null, progress: 0, error: null, downloadUrl: null,
+  downloadSize: 0, downloadedBytes: 0,
 };
+
+function formatBytes(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
 const EMPTY_TOKEN: TokenStatus = { configured: false, encryptionAvailable: false };
 
 const STATUS_TEXT: Record<RuntimeState['status'], string> = {
@@ -175,6 +183,22 @@ export default function App() {
     setUpdate(await window.api.checkUpdate());
   };
 
+  const handleInstallUpdate = async () => {
+    setUpdate(await window.api.installUpdate());
+  };
+
+  const handlePauseUpdate = async () => {
+    setUpdate(await window.api.pauseUpdate());
+  };
+
+  const handleResumeUpdate = async () => {
+    setUpdate(await window.api.resumeUpdate());
+  };
+
+  const handleCancelUpdate = async () => {
+    setUpdate(await window.api.cancelUpdate());
+  };
+
   const handleSaveToken = async () => {
     if (!tokenInput.trim()) return;
     const res = await window.api.saveToken(tokenInput.trim());
@@ -224,6 +248,57 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {/* 顶部更新横幅：发现新版本 / 下载进度（可暂停·继续·取消） */}
+      {(update.status === 'available' ||
+        update.status === 'downloading' ||
+        update.status === 'paused' ||
+        update.status === 'installing') && (
+        <div className={`update-banner ub-${update.status}`}>
+          <div className="ub-main">
+            <div className="ub-text">
+              <strong>
+                {update.status === 'available' && `发现新版本 ${update.version}`}
+                {update.status === 'downloading' && `正在下载 ${update.version}… ${update.progress}%`}
+                {update.status === 'paused' && `已暂停 ${update.progress}%`}
+                {update.status === 'installing' && `下载完成，正在打开安装包…`}
+              </strong>
+              {(update.status === 'downloading' || update.status === 'paused') && (
+                <span className="ub-sub">
+                  {formatBytes(update.downloadedBytes)} / {formatBytes(update.downloadSize)}
+                  {update.status === 'paused' && ' · 已暂停'}
+                </span>
+              )}
+              {update.status === 'available' && <span className="ub-sub">点击右侧开始下载，可随时暂停或取消</span>}
+            </div>
+            <div className="ub-actions">
+              {update.status === 'available' && (
+                <button className="btn btn-primary btn-sm" onClick={() => void handleInstallUpdate()}>立即更新</button>
+              )}
+              {update.status === 'downloading' && (
+                <>
+                  <button className="btn btn-sm" onClick={() => void handlePauseUpdate()}>⏸ 暂停</button>
+                  <button className="btn btn-ghost btn-sm" onClick={() => void handleCancelUpdate()}>取消</button>
+                </>
+              )}
+              {update.status === 'paused' && (
+                <>
+                  <button className="btn btn-primary btn-sm" onClick={() => void handleResumeUpdate()}>▶ 继续</button>
+                  <button className="btn btn-ghost btn-sm" onClick={() => void handleCancelUpdate()}>取消</button>
+                </>
+              )}
+            </div>
+          </div>
+          {(update.status === 'downloading' || update.status === 'paused') && (
+            <div className="ub-track">
+              <div
+                className={`ub-fill${update.status === 'paused' ? ' ub-fill-paused' : ''}`}
+                style={{ width: `${update.progress}%` }}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       <main className="content">
         <section className="card">
@@ -343,19 +418,6 @@ export default function App() {
             )}
           </div>
         </section>
-
-        {(update.status === 'available' || update.status === 'downloading' || update.status === 'installing') && (
-          <div className="alert alert-update">
-            <span>
-              {update.status === 'available' && `发现新版本 ${update.version}，点击右侧按钮下载安装`}
-              {update.status === 'downloading' && `正在下载 ${update.version}… ${update.progress}%`}
-              {update.status === 'installing' && '下载完成，正在打开安装包…'}
-            </span>
-            {update.status === 'available' && (
-              <button className="btn" onClick={() => void window.api.installUpdate()}>立即更新</button>
-            )}
-          </div>
-        )}
 
         {error && <div className="alert alert-error">{error}</div>}
 

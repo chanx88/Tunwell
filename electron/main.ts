@@ -20,7 +20,7 @@ import {
 import { loadConfig, saveConfig } from './config';
 import { startProxy } from './proxy';
 import { startTunnel, killAllTunnels, resourceRoot } from './tunnel';
-import { initUpdater, checkForUpdates, installUpdate } from './updater';
+import { initUpdater, checkForUpdates, installUpdate, pauseUpdate, resumeUpdate, cancelUpdate } from './updater';
 import { saveToken, loadToken, clearToken, tokenStatus } from './credentials';
 import type { AppConfig, RuntimeState, UpdateState, TokenStatus } from './types';
 import type { BrowserWindowConstructorOptions } from 'electron';
@@ -46,6 +46,8 @@ let currentUpdate: UpdateState = {
   progress: 0,
   error: null,
   downloadUrl: null,
+  downloadSize: 0,
+  downloadedBytes: 0,
 };
 
 // Cloudflare Quick Tunnel 429 限流后的自动重试等待（毫秒）
@@ -574,6 +576,9 @@ app.whenReady().then(() => {
   ipcMain.handle('update:get', () => currentUpdate);
   ipcMain.handle('update:check', () => checkForUpdates());
   ipcMain.handle('update:install', () => installUpdate());
+  ipcMain.handle('update:pause', () => pauseUpdate());
+  ipcMain.handle('update:resume', () => resumeUpdate());
+  ipcMain.handle('update:cancel', () => cancelUpdate());
 
   createWindow();
   createTray();

@@ -11,6 +11,9 @@ export interface TunwellApi {
   chooseDirectory: () => Promise<string | null>;
   checkUpdate: () => Promise<UpdateState>;
   installUpdate: () => Promise<UpdateState>;
+  pauseUpdate: () => Promise<UpdateState>;
+  resumeUpdate: () => Promise<UpdateState>;
+  cancelUpdate: () => Promise<UpdateState>;
   getTokenStatus: () => Promise<TokenStatus>;
   saveToken: (token: string) => Promise<{ ok: boolean; encrypted: boolean; error?: string; status: TokenStatus }>;
   clearToken: () => Promise<TokenStatus>;

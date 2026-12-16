@@ -60,6 +60,7 @@ export type UpdateStatus =
   | 'checking'
   | 'available'
   | 'downloading'
+  | 'paused'
   | 'installing'
   | 'up-to-date'
   | 'error';
@@ -71,4 +72,8 @@ export interface UpdateState {
   progress: number;
   error: string | null;
   downloadUrl: string | null;
+  /** 安装包总字节数（来自 GitHub API 的 asset.size，权威值） */
+  downloadSize: number;
+  /** 已下载字节数 */
+  downloadedBytes: number;
 }
