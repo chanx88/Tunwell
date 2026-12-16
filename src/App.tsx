@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ACCENT_COLORS } from '../electron/types';
 import type { AppConfig, RuntimeState, Route, Protocol, UpdateState } from '../electron/types';
 
 const EMPTY_RUNTIME: RuntimeState = { status: 'stopped', publicUrl: null, proxyPort: null, error: null, logs: [] };
@@ -6,7 +7,7 @@ const EMPTY_UPDATE: UpdateState = {
   status: 'idle', version: null, notes: null, progress: 0, error: null, downloadUrl: null,
 };
 
-const STATUS_TEXT = {
+const STATUS_TEXT: Record<RuntimeState['status'], string> = {
   stopped: '未启动',
   starting: '启动中…',
   running: '运行中',
@@ -26,17 +27,22 @@ export default function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [runtime, setRuntime] = useState<RuntimeState>(EMPTY_RUNTIME);
   const [update, setUpdate] = useState<UpdateState>(EMPTY_UPDATE);
+  const [version, setVersion] = useState('');
   const [copied, setCopied] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [logOpen, setLogOpen] = useState(false);
+  const [logsCopied, setLogsCopied] = useState(false);
   const logRef = useRef<HTMLPreElement>(null);
   const skipSave = useRef(true);
 
   useEffect(() => {
     let alive = true;
-    window.api.getState().then(({ config: cfg, runtime: rt, update: u }) => {
+    window.api.getState().then(({ config: cfg, runtime: rt, update: u, version: v }) => {
       if (!alive) return;
       setConfig(cfg);
       setRuntime((prev) => ({ ...prev!, ...rt }));
       if (u) setUpdate(u);
+      if (v) setVersion(v);
       skipSave.current = true;
     });
     const offState = window.api.onState((s) => setRuntime((prev) => ({ ...prev!, ...s })));
@@ -68,9 +74,29 @@ export default function App() {
     document.documentElement.dataset.theme = config?.theme === 'dark' ? 'dark' : 'light';
   }, [config?.theme]);
 
+  // 主题色：写入 CSS 变量，按钮/开关/高亮统一生效
+  useEffect(() => {
+    const c = ACCENT_COLORS.find((a) => a.id === config?.accent) || ACCENT_COLORS[0];
+    const root = document.documentElement;
+    root.style.setProperty('--accent', c.value);
+    root.style.setProperty('--accent-2', c.value2);
+    root.style.setProperty('--accent-soft', `${c.value}1f`);
+  }, [config?.accent]);
+
   useEffect(() => {
     if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
-  }, [runtime.logs]);
+  }, [runtime.logs, logOpen]);
+
+  // Esc 关闭抽屉/日志弹窗
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setDrawerOpen(false);
+      setLogOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   if (!config) {
     return <div className="app loading">加载中…</div>;
@@ -79,7 +105,6 @@ export default function App() {
   const { status, publicUrl, proxyPort, error, logs } = runtime;
   const locked = status === 'running' || status === 'starting' || status === 'stopping';
   const busy = status === 'starting' || status === 'stopping';
-  const dark = config.theme === 'dark';
 
   const updateRoute = (index: number, patch: Partial<Route>) => {
     setConfig((prev) => ({
@@ -116,25 +141,38 @@ export default function App() {
     setTimeout(() => setCopied(false), 1500);
   };
 
+  const handleCheckUpdate = async () => {
+    setUpdate(await window.api.checkUpdate());
+  };
+
+  const handleCopyLogs = async () => {
+    await window.api.copy(logs.join('\n'));
+    setLogsCopied(true);
+    setTimeout(() => setLogsCopied(false), 1500);
+  };
+
   return (
     <div className="app">
       <header className="titlebar">
         <div>
-          <h1>Tunwell</h1>
+          <h1>
+            Tunwell
+            <span className={`status-dot dot-${status}`} title={`状态：${STATUS_TEXT[status]}`} />
+          </h1>
           <p className="subtitle">把本机服务通过 Cloudflare 隧道暴露到公网</p>
         </div>
         <div className="titlebar-right">
-          <button
-            className="btn btn-theme"
-            title={dark ? '切换到浅色主题' : '切换到深色主题'}
-            onClick={() => setConfig((prev) => ({ ...prev!, theme: dark ? 'light' : 'dark' }))}
-          >
-            {dark ? '☀ 浅色' : '☾ 深色'}
+          {update.status === 'available' && (
+            <button className="btn btn-update-dot" title={`发现新版本 ${update.version}`} onClick={() => setDrawerOpen(true)}>
+              ●
+            </button>
+          )}
+          <button className="btn btn-tool" title="运行日志" onClick={() => setLogOpen(true)}>
+            ☰ 日志
           </button>
-          <span className={`pill pill-${status}`}>
-            <i className="dot" />
-            {STATUS_TEXT[status] || status}
-          </span>
+          <button className="btn btn-tool" title="设置" onClick={() => setDrawerOpen(true)}>
+            ⚙ 设置
+          </button>
         </div>
       </header>
 
@@ -183,12 +221,7 @@ export default function App() {
                     onChange={(e) => updateRoute(index, { stripPrefix: e.target.checked })}
                   />
                 </label>
-                <button
-                  className="btn btn-icon"
-                  title="删除"
-                  disabled={locked}
-                  onClick={() => removeRoute(index)}
-                >
+                <button className="btn btn-icon" title="删除" disabled={locked} onClick={() => removeRoute(index)}>
                   ✕
                 </button>
               </div>
@@ -200,34 +233,6 @@ export default function App() {
             记得在 Vite 里设置 <code>base: '/admin/'</code>。转发时会把 <code>Host</code> 改写为目标服务地址（原始 Host 保留在{' '}
             <code>X-Forwarded-Host</code>），因此 Vite 等开发服务器的域名校验不会拦截 <code>*.trycloudflare.com</code>。
           </p>
-        </section>
-
-        <section className="card row-card">
-          <div className="field">
-            <label>本地代理端口</label>
-            <input
-              className="input mono"
-              type="number"
-              min="1024"
-              max="65535"
-              value={config.proxyPort}
-              disabled={locked}
-              onChange={(e) => setConfig((prev) => ({ ...prev!, proxyPort: Number(e.target.value) || 8080 }))}
-            />
-            <span className="hint-inline">被占用会自动顺延</span>
-          </div>
-          <div className="field">
-            <label>隧道协议</label>
-            <select
-              className="input"
-              value={config.protocol}
-              disabled={locked}
-              onChange={(e) => setConfig((prev) => ({ ...prev!, protocol: e.target.value as Protocol }))}
-            >
-              <option value="http2">http2（推荐，兼容性更好）</option>
-              <option value="quic">quic（UDP，可能被网络拦截）</option>
-            </select>
-          </div>
         </section>
 
         <section className="card action-card">
@@ -271,73 +276,172 @@ export default function App() {
             <div className="url-label">公网访问地址</div>
             <div className="url-row">
               <code className="url-text">{publicUrl}</code>
-              <button className="btn" onClick={handleCopy}>
-                {copied ? '已复制 ✓' : '复制'}
-              </button>
-              <button className="btn" onClick={() => window.api.openExternal(publicUrl)}>
-                打开
-              </button>
+              <button className="btn" onClick={handleCopy}>{copied ? '已复制 ✓' : '复制'}</button>
+              <button className="btn" onClick={() => window.api.openExternal(publicUrl)}>打开</button>
             </div>
             <p className="hint">
               这是 Quick Tunnel 临时地址，每次重启隧道都会变化。外网设备直接访问该地址即可，无需同一 Wi-Fi。
             </p>
           </section>
         )}
-
-        <section className="card">
-          <div className="card-head">
-            <h2>系统设置</h2>
-          </div>
-
-          <div className="setting-row">
-            <div className="setting-text">
-              <div className="setting-title">开机自启</div>
-              <div className="setting-desc">登录系统后自动在后台启动，配合托盘常驻，不用每次手动打开</div>
-            </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={!!config.autoStart}
-                onChange={(e) => setConfig((prev) => ({ ...prev!, autoStart: e.target.checked }))}
-              />
-              <span className="switch-track">
-                <span className="switch-knob" />
-              </span>
-            </label>
-          </div>
-
-          <div className="setting-row">
-            <div className="setting-text">
-              <div className="setting-title">防止休眠断线</div>
-              <div className="setting-desc">隧道运行期间阻止系统空闲休眠（macOS 用 caffeinate，Windows / Linux 用系统电源锁），避免公网地址失效</div>
-            </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={config.preventSleep !== false}
-                onChange={(e) => setConfig((prev) => ({ ...prev!, preventSleep: e.target.checked }))}
-              />
-              <span className="switch-track">
-                <span className="switch-knob" />
-              </span>
-            </label>
-          </div>
-
-          <p className="hint">
-            托盘常驻：关闭窗口只会隐藏到系统托盘（macOS 菜单栏 / Windows 通知区域 / Linux 状态栏），隧道继续运行；点击托盘图标可查看状态、启动/停止或退出。
-          </p>
-        </section>
-
-        <section className="card log-card">
-          <div className="card-head">
-            <h2>运行日志</h2>
-            <span className="hint-inline">{logs.length} 行</span>
-          </div>
-          <pre className="log" ref={logRef}>
-            {logs.length ? logs.join('\n') : '暂无日志'}
-          </pre>
-        </section>
       </main>
+
+      {/* 右侧设置抽屉 */}
+      {drawerOpen && (
+        <div className="overlay" onClick={() => setDrawerOpen(false)}>
+          <aside className="drawer" onClick={(e) => e.stopPropagation()}>
+            <div className="drawer-head">
+              <h2>设置</h2>
+              <button className="btn btn-icon" title="关闭" onClick={() => setDrawerOpen(false)}>✕</button>
+            </div>
+
+            <div className="drawer-body">
+              <div className="setting-group">
+                <h3>外观</h3>
+                <div className="setting-row">
+                  <div className="setting-text">
+                    <div className="setting-title">主题模式</div>
+                    <div className="setting-desc">默认浅色，可切换深色</div>
+                  </div>
+                  <div className="segmented">
+                    <button
+                      className={config.theme === 'light' ? 'active' : ''}
+                      onClick={() => setConfig((prev) => ({ ...prev!, theme: 'light' }))}
+                    >
+                      浅色
+                    </button>
+                    <button
+                      className={config.theme === 'dark' ? 'active' : ''}
+                      onClick={() => setConfig((prev) => ({ ...prev!, theme: 'dark' }))}
+                    >
+                      深色
+                    </button>
+                  </div>
+                </div>
+                <div className="setting-row">
+                  <div className="setting-text">
+                    <div className="setting-title">主题色</div>
+                    <div className="setting-desc">影响按钮、开关与高亮</div>
+                  </div>
+                  <div className="accent-swatches">
+                    {ACCENT_COLORS.map((c) => (
+                      <button
+                        key={c.id}
+                        className={`accent-swatch${config.accent === c.id ? ' active' : ''}`}
+                        style={{ background: c.value }}
+                        title={c.label}
+                        onClick={() => setConfig((prev) => ({ ...prev!, accent: c.id }))}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="setting-group">
+                <h3>系统</h3>
+                <div className="setting-row">
+                  <div className="setting-text">
+                    <div className="setting-title">开机自启</div>
+                    <div className="setting-desc">登录系统后自动在后台启动，配合托盘常驻</div>
+                  </div>
+                  <label className="switch">
+                    <input type="checkbox" checked={!!config.autoStart} onChange={(e) => setConfig((prev) => ({ ...prev!, autoStart: e.target.checked }))} />
+                    <span className="switch-track"><span className="switch-knob" /></span>
+                  </label>
+                </div>
+                <div className="setting-row">
+                  <div className="setting-text">
+                    <div className="setting-title">防止休眠断线</div>
+                    <div className="setting-desc">隧道运行期间阻止系统空闲休眠（macOS 用 caffeinate，其他平台用系统电源锁）</div>
+                  </div>
+                  <label className="switch">
+                    <input type="checkbox" checked={config.preventSleep !== false} onChange={(e) => setConfig((prev) => ({ ...prev!, preventSleep: e.target.checked }))} />
+                    <span className="switch-track"><span className="switch-knob" /></span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="setting-group">
+                <h3>隧道</h3>
+                <div className="setting-row">
+                  <div className="setting-text">
+                    <div className="setting-title">本地代理端口</div>
+                    <div className="setting-desc">被占用会自动顺延，修改后需重新启动隧道</div>
+                  </div>
+                  <input
+                    className="input mono drawer-input"
+                    type="number"
+                    min="1024"
+                    max="65535"
+                    value={config.proxyPort}
+                    disabled={locked}
+                    onChange={(e) => setConfig((prev) => ({ ...prev!, proxyPort: Number(e.target.value) || 8080 }))}
+                  />
+                </div>
+                <div className="setting-row">
+                  <div className="setting-text">
+                    <div className="setting-title">隧道协议</div>
+                    <div className="setting-desc">http2 兼容性更好，quic 使用 UDP</div>
+                  </div>
+                  <select
+                    className="input drawer-input"
+                    value={config.protocol}
+                    disabled={locked}
+                    onChange={(e) => setConfig((prev) => ({ ...prev!, protocol: e.target.value as Protocol }))}
+                  >
+                    <option value="http2">http2</option>
+                    <option value="quic">quic</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="setting-group">
+                <h3>关于</h3>
+                <div className="setting-row">
+                  <div className="setting-text">
+                    <div className="setting-title">当前版本 v{version}</div>
+                    <div className="setting-desc">
+                      {update.status === 'available'
+                        ? `发现新版本 ${update.version}`
+                        : update.status === 'up-to-date'
+                          ? '已是最新版本'
+                          : '每天自动检查一次 GitHub 新版本'}
+                    </div>
+                  </div>
+                  <button className="btn" onClick={handleCheckUpdate} disabled={update.status === 'checking'}>
+                    {update.status === 'checking' ? '检查中…' : '检查更新'}
+                  </button>
+                </div>
+                <div className="setting-row">
+                  <div className="setting-text">
+                    <div className="setting-title">托盘常驻</div>
+                    <div className="setting-desc">关闭窗口只隐藏到托盘，隧道继续运行</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* 可拉伸的运行日志弹窗 */}
+      {logOpen && (
+        <div className="overlay modal-overlay" onClick={() => setLogOpen(false)}>
+          <div className="log-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h2>运行日志 <span className="hint-inline">{logs.length} 行</span></h2>
+              <div className="modal-actions">
+                <button className="btn" onClick={handleCopyLogs}>{logsCopied ? '已复制 ✓' : '复制'}</button>
+                <button className="btn btn-icon" title="关闭" onClick={() => setLogOpen(false)}>✕</button>
+              </div>
+            </div>
+            <pre className="log modal-log" ref={logRef}>
+              {logs.length ? logs.join('\n') : '暂无日志'}
+            </pre>
+            <div className="modal-resize-hint">拖动右下角可调整窗口大小</div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

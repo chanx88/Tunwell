@@ -2,7 +2,7 @@ import type { AppConfig, RuntimeState, UpdateState } from '../electron/types';
 
 export interface TunwellApi {
   platform: string;
-  getState: () => Promise<{ config: AppConfig; runtime: RuntimeState; update: UpdateState }>;
+  getState: () => Promise<{ config: AppConfig; runtime: RuntimeState; update: UpdateState; version: string }>;
   saveConfig: (cfg: AppConfig) => Promise<AppConfig>;
   start: (cfg: AppConfig) => Promise<RuntimeState>;
   stop: () => Promise<RuntimeState>;

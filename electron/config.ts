@@ -3,12 +3,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
-import type { AppConfig, Route } from './types';
+import { ACCENT_COLORS } from './types';
+import type { AppConfig, Route, AccentId } from './types';
 
 const DEFAULTS: AppConfig = {
   proxyPort: 8080,
   protocol: 'http2',
   theme: 'light',
+  accent: 'blue',
   autoStart: false,
   preventSleep: true,
   routes: [{ path: '/', target: 'http://127.0.0.1:5173', stripPrefix: false }],
@@ -48,6 +50,7 @@ function sanitize(input: Partial<AppConfig> | null | undefined): AppConfig {
     proxyPort,
     protocol: cfg.protocol === 'quic' ? 'quic' : 'http2',
     theme: cfg.theme === 'dark' ? 'dark' : 'light',
+    accent: (ACCENT_COLORS.some((a) => a.id === cfg.accent) ? cfg.accent : 'blue') as AccentId,
     autoStart: !!cfg.autoStart,
     preventSleep: cfg.preventSleep !== false,
     routes,

@@ -494,7 +494,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-  ipcMain.handle('state:get', () => ({ config: loadConfig(), runtime: snapshot(), update: currentUpdate }));
+  ipcMain.handle('state:get', () => ({ config: loadConfig(), runtime: snapshot(), update: currentUpdate, version: app.getVersion() }));
 
   ipcMain.handle('config:save', (_e, cfg) => {
     const before = loadConfig();
