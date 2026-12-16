@@ -8,6 +8,7 @@ export interface TunwellApi {
   stop: () => Promise<RuntimeState>;
   copy: (text: string) => Promise<void>;
   openExternal: (url: string) => Promise<void>;
+  chooseDirectory: () => Promise<string | null>;
   checkUpdate: () => Promise<UpdateState>;
   installUpdate: () => Promise<UpdateState>;
   onState: (cb: (state: RuntimeState) => void) => () => void;

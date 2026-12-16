@@ -1,6 +1,12 @@
+export type RouteType = 'proxy' | 'static';
+
 export interface Route {
   path: string;
+  /** 反向代理目标地址（type=proxy 时必填） */
   target: string;
+  /** 静态目录绝对路径（type=static 时必填） */
+  dir: string;
+  type: RouteType;
   stripPrefix: boolean;
 }
 

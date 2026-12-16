@@ -113,10 +113,35 @@ export default function App() {
     }));
   };
 
+  const changeRouteType = (index: number, type: Route['type']) => {
+    setConfig((prev) => ({
+      ...prev!,
+      routes: prev!.routes.map((r, i) =>
+        i === index
+          ? {
+              ...r,
+              type,
+              // 切换类型时给出合理默认值，并清空不再适用的字段
+              target: type === 'static' ? '' : r.target || 'http://127.0.0.1:3000',
+              dir: type === 'static' ? r.dir : '',
+            }
+          : r
+      ),
+    }));
+  };
+
+  const handleChooseDir = async (index: number) => {
+    const dir = await window.api.chooseDirectory();
+    if (dir) updateRoute(index, { dir });
+  };
+
   const addRoute = () => {
     setConfig((prev) => ({
       ...prev!,
-      routes: [...prev!.routes, { path: uniquePath(prev!.routes), target: 'http://127.0.0.1:3000', stripPrefix: false }],
+      routes: [
+        ...prev!.routes,
+        { path: uniquePath(prev!.routes), target: 'http://127.0.0.1:3000', dir: '', type: 'proxy', stripPrefix: false },
+      ],
     }));
   };
 
@@ -187,8 +212,9 @@ export default function App() {
 
           <div className="routes">
             <div className="route route-head">
+              <span>类型</span>
               <span>路径前缀</span>
-              <span>目标地址（本机服务）</span>
+              <span>目标地址 / 静态目录</span>
               <span className="center">剥离前缀</span>
               <span />
             </div>
@@ -197,8 +223,20 @@ export default function App() {
               <div className="empty">还没有路由，点击右上角「+ 添加路由」</div>
             )}
 
-            {config.routes.map((route, index) => (
+            {config.routes.map((route, index) => {
+              const isStatic = route.type === 'static';
+              return (
               <div className="route" key={index}>
+                <select
+                  className="input"
+                  value={route.type || 'proxy'}
+                  disabled={locked}
+                  title="路由类型"
+                  onChange={(e) => changeRouteType(index, e.target.value as Route['type'])}
+                >
+                  <option value="proxy">反向代理</option>
+                  <option value="static">静态目录</option>
+                </select>
                 <input
                   className="input mono"
                   value={route.path}
@@ -206,18 +244,34 @@ export default function App() {
                   disabled={locked}
                   onChange={(e) => updateRoute(index, { path: e.target.value })}
                 />
-                <input
-                  className="input mono"
-                  value={route.target}
-                  placeholder="http://127.0.0.1:5173"
-                  disabled={locked}
-                  onChange={(e) => updateRoute(index, { target: e.target.value })}
-                />
-                <label className="center checkbox" title="转发时去掉路径前缀">
+                {isStatic ? (
+                  <div className="dir-picker">
+                    <input
+                      className="input mono"
+                      value={route.dir || ''}
+                      placeholder="点击右侧选择文件夹"
+                      readOnly
+                      disabled={locked}
+                      title={route.dir || ''}
+                    />
+                    <button className="btn" disabled={locked} onClick={() => void handleChooseDir(index)}>
+                      选择
+                    </button>
+                  </div>
+                ) : (
+                  <input
+                    className="input mono"
+                    value={route.target}
+                    placeholder="http://127.0.0.1:5173"
+                    disabled={locked}
+                    onChange={(e) => updateRoute(index, { target: e.target.value })}
+                  />
+                )}
+                <label className="center checkbox" title={isStatic ? '静态目录始终按路径前缀映射到目录' : '转发时去掉路径前缀'}>
                   <input
                     type="checkbox"
                     checked={!!route.stripPrefix}
-                    disabled={locked}
+                    disabled={locked || isStatic}
                     onChange={(e) => updateRoute(index, { stripPrefix: e.target.checked })}
                   />
                 </label>
@@ -225,13 +279,16 @@ export default function App() {
                   ✕
                 </button>
               </div>
-            ))}
+              );
+            })}
           </div>
 
           <p className="hint">
-            按最长前缀匹配，例如 <code>/api</code> 优先于 <code>/</code>。若前端站点挂在子路径（如 <code>/admin</code>），
-            记得在 Vite 里设置 <code>base: '/admin/'</code>。转发时会把 <code>Host</code> 改写为目标服务地址（原始 Host 保留在{' '}
-            <code>X-Forwarded-Host</code>），因此 Vite 等开发服务器的域名校验不会拦截 <code>*.trycloudflare.com</code>。
+            按最长前缀匹配，例如 <code>/api</code> 优先于 <code>/</code>。
+            <strong>反向代理</strong>：转发到本机服务，Host 会改写为目标地址（原始 Host 保留在 <code>X-Forwarded-Host</code>），因此 Vite 等开发服务器不会拦截{' '}
+            <code>*.trycloudflare.com</code>。<br />
+            <strong>静态目录</strong>：选一个本地文件夹（例如前端 <code>dist</code>），外网即可直接访问其中文件，支持 SPA 的{' '}
+            <code>index.html</code> 回退，路径前缀会自动剥离（访问 <code>/dist/a.png</code> 对应目录内的 <code>a.png</code>）。
           </p>
         </section>
 

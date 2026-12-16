@@ -3,11 +3,15 @@
  * 离线单元测试：本地反向代理路由逻辑（不依赖 cloudflared / 外网）
  * 用法: npm test
  */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import http from 'node:http';
 import { startProxy, matchRoute } from '../dist-electron/proxy';
+import type { Route } from '../dist-electron/types';
 
 let failed = 0;
-function check(cond, msg) {
+function check(cond: unknown, msg: string) {
   if (cond) {
     console.log(`  ✓ ${msg}`);
   } else {
@@ -16,7 +20,15 @@ function check(cond, msg) {
   }
 }
 
-function upstream(port, name) {
+function route(pathname: string, target: string, stripPrefix = false): Route {
+  return { path: pathname, target, dir: '', type: 'proxy', stripPrefix };
+}
+
+function staticRoute(pathname: string, dir: string): Route {
+  return { path: pathname, target: '', dir, type: 'static', stripPrefix: false };
+}
+
+function upstream(port: number, name: string) {
   return new Promise<any>((resolve) => {
     const server = http.createServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -34,40 +46,65 @@ function upstream(port, name) {
   });
 }
 
-function get(url) {
-  return new Promise<{ status: number; body: string }>((resolve, reject) => {
-    const req = http.get(url, { timeout: 8000 }, (res) => {
+function get(url: string, headers?: http.OutgoingHttpHeaders) {
+  return new Promise<{ status: number; body: string; headers: http.IncomingHttpHeaders }>((resolve, reject) => {
+    const req = http.get(url, { timeout: 8000, headers }, (res) => {
       let body = '';
       res.on('data', (c) => (body += c));
-      res.on('end', () => resolve({ status: res.statusCode, body }));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body, headers: res.headers }));
     });
     req.on('error', reject);
     req.on('timeout', () => req.destroy(new Error('timeout')));
   });
 }
 
+// 使用原始请求路径（不经 WHATWG URL 规范化），用于验证编码穿越拦截
+function getRaw(port: number, rawPath: string, headers?: http.OutgoingHttpHeaders) {
+  return new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: rawPath, timeout: 8000, headers }, (res) => {
+      let body = '';
+      res.on('data', (c) => (body += c));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+    });
+    req.on('error', reject);
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.end();
+  });
+}
+
 (async () => {
   console.log('matchRoute 纯函数:');
   const routes = [
-    { path: '/', target: 'http://127.0.0.1:1', stripPrefix: false },
-    { path: '/api', target: 'http://127.0.0.1:2', stripPrefix: false },
-    { path: '/api/v2', target: 'http://127.0.0.1:3', stripPrefix: true },
+    route('/', 'http://127.0.0.1:1'),
+    route('/api', 'http://127.0.0.1:2'),
+    route('/api/v2', 'http://127.0.0.1:3', true),
   ].sort((a, b) => b.path.length - a.path.length);
 
   check(matchRoute('/api/v2/users', routes)?.route.target === 'http://127.0.0.1:3', '最长前缀优先：/api/v2 优先于 /api');
   check(matchRoute('/api/ping', routes)?.route.target === 'http://127.0.0.1:2', '/api/ping 命中 /api');
   check(matchRoute('/apix', routes)?.route.target === 'http://127.0.0.1:1', '/apix 不误命中 /api，回落到 /');
   check(matchRoute('/other', routes)?.route.target === 'http://127.0.0.1:1', '未匹配具体前缀时命中 /');
-  check(matchRoute('/x', [{ path: '/only', target: 'http://127.0.0.1:9', stripPrefix: false }]) === null, '无 / 路由时不匹配返回 null');
+  check(matchRoute('/x', [route('/only', 'http://127.0.0.1:9')]) === null, '无 / 路由时不匹配返回 null');
 
   const site = await upstream(15181, 'site');
   const api = await upstream(13081, 'api');
+
+  // 准备一个临时静态目录，模拟前端 build 产物
+  const staticDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunwell-static-'));
+  fs.writeFileSync(path.join(staticDir, 'index.html'), '<h1>SPA HOME</h1>');
+  fs.mkdirSync(path.join(staticDir, 'assets'));
+  fs.writeFileSync(path.join(staticDir, 'assets', 'app.js'), 'console.log("ok")');
+  fs.mkdirSync(path.join(staticDir, 'sub'));
+  fs.writeFileSync(path.join(staticDir, 'sub', 'page.txt'), 'sub page');
+
   const proxy: any = await startProxy({
     port: 18081,
     routes: [
-      { path: '/', target: 'http://127.0.0.1:15181', stripPrefix: false },
-      { path: '/api', target: 'http://127.0.0.1:13081', stripPrefix: false },
-      { path: '/strip', target: 'http://127.0.0.1:15181', stripPrefix: true },
+      route('/', 'http://127.0.0.1:15181'),
+      route('/api', 'http://127.0.0.1:13081'),
+      route('/strip', 'http://127.0.0.1:15181', true),
+      staticRoute('/site', staticDir),
+      staticRoute('/static-root', staticDir),
     ],
   });
 
@@ -90,10 +127,37 @@ function get(url) {
     j = JSON.parse(r.body);
     check(j.service === 'site' && j.url === '/a/b?k=v', 'stripPrefix 剥离前缀并保留 query');
 
+    console.log('静态目录:');
+    r = await get(`${base}/site/index.html`);
+    check(r.status === 200 && r.body.includes('SPA HOME'), '/site/index.html → 静态文件内容');
+    check(String(r.headers['content-type'] || '').includes('html'), `静态文件 MIME 正确（${r.headers['content-type']}）`);
+
+    r = await get(`${base}/site/assets/app.js`);
+    check(r.status === 200 && r.body.includes('console.log'), '/site/assets/app.js → 子目录静态资源');
+
+    r = await get(`${base}/site/sub/page.txt`);
+    check(r.status === 200 && r.body.includes('sub page'), '/site 下多级子目录可访问');
+
+    // SPA fallback：不存在的 html 路由回退到 index.html
+    r = await get(`${base}/site/foo/bar`, { accept: 'text/html' });
+    check(r.status === 200 && r.body.includes('SPA HOME'), 'SPA history fallback 到 index.html');
+
+    // 目录穿越：用原始请求行发送编码路径（避免 http 客户端 URL 规范化）验证服务端拦截
+    let raw = await getRaw(proxy.port, '/site/%2e%2e/%2e%2e/etc/passwd', { accept: 'text/html' });
+    check(raw.status === 403, `编码目录穿越被拒绝（status=${raw.status}）`);
+
+    // Windows 反斜杠穿越（%5C = 反斜杠）也应被拦截
+    raw = await getRaw(proxy.port, '/site/%2e%2e%5cetc%5cpasswd', { accept: 'text/html' });
+    check(raw.status === 403, `反斜杠目录穿越被拒绝（status=${raw.status}）`);
+
+    // 静态目录后缀为未知资源时（非 html）返回 404，不误回退
+    r = await get(`${base}/site/no-such.js`);
+    check(r.status === 404, `缺失的静态资源返回 404（status=${r.status}）`);
+
     // 端口占用自动顺延
     const proxy2: any = await startProxy({
       port: 18081,
-      routes: [{ path: '/', target: 'http://127.0.0.1:15181', stripPrefix: false }],
+      routes: [route('/', 'http://127.0.0.1:15181')],
     });
     check(proxy2.port === 18082, `端口被占用自动顺延（${proxy2.port}）`);
     proxy2.close();
@@ -101,6 +165,11 @@ function get(url) {
     proxy.close();
     site.close();
     api.close();
+    try {
+      fs.rmSync(staticDir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
   }
 
   console.log(failed ? `\n失败 ${failed} 项` : '\n全部通过');

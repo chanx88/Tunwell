@@ -13,7 +13,7 @@ const DEFAULTS: AppConfig = {
   accent: 'blue',
   autoStart: false,
   preventSleep: true,
-  routes: [{ path: '/', target: 'http://127.0.0.1:5173', stripPrefix: false }],
+  routes: [{ path: '/', target: 'http://127.0.0.1:5173', dir: '', type: 'proxy', stripPrefix: false }],
 };
 
 function configPath() {
@@ -39,12 +39,21 @@ function sanitize(input: Partial<AppConfig> | null | undefined): AppConfig {
   const proxyPort = Number.isInteger(rawPort) && rawPort >= 1024 && rawPort <= 65535 ? rawPort : DEFAULTS.proxyPort;
   const routes: Route[] = Array.isArray(cfg.routes)
     ? cfg.routes
-        .filter((r): r is Route => !!r && typeof r.path === 'string' && typeof r.target === 'string' && !!r.target.trim())
-        .map((r) => ({
-          path: normalizePath(r.path),
-          target: normalizeTarget(r.target),
-          stripPrefix: !!r.stripPrefix,
-        }))
+        .filter((r): r is Route => {
+          if (!r || typeof r.path !== 'string') return false;
+          const type = r.type === 'static' ? 'static' : 'proxy';
+          return type === 'static' ? !!String(r.dir || '').trim() : !!String(r.target || '').trim();
+        })
+        .map((r) => {
+          const type = r.type === 'static' ? 'static' : 'proxy';
+          return {
+            path: normalizePath(r.path),
+            target: type === 'static' ? '' : normalizeTarget(r.target),
+            dir: type === 'static' ? path.resolve(String(r.dir).trim()) : '',
+            type,
+            stripPrefix: !!r.stripPrefix,
+          };
+        })
     : [];
   return {
     proxyPort,

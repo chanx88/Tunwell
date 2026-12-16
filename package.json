@@ -35,7 +35,8 @@
   "dependencies": {
     "http-proxy": "^1.18.1",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "sirv": "^3.0.2"
   },
   "devDependencies": {
     "@types/http-proxy": "^1.17.17",

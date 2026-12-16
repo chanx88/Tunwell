@@ -7,6 +7,7 @@ import {
   app,
   BrowserWindow,
   ipcMain,
+  dialog,
   clipboard,
   shell,
   Notification,
@@ -98,6 +99,14 @@ function validateConfig(cfg: AppConfig | null | undefined): string | null {
     return '请至少配置一条路由（路径 → 内网服务地址）';
   }
   for (const r of cfg.routes) {
+    if (r.type === 'static') {
+      try {
+        if (!fs.statSync(r.dir).isDirectory()) return `静态目录无效: ${r.dir}`;
+      } catch {
+        return `静态目录不存在: ${r.dir}`;
+      }
+      continue;
+    }
     try {
       const u = new URL(r.target);
       if (!/^https?:$/.test(u.protocol)) return `目标地址协议不支持: ${r.target}`;
@@ -517,6 +526,16 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('shell:open', (_e, url) => shell.openExternal(String(url)));
+
+  // 选择静态目录：返回绝对路径，取消返回 null
+  ipcMain.handle('dialog:openDirectory', async () => {
+    if (!win || win.isDestroyed()) return null;
+    const result = await dialog.showOpenDialog(win, {
+      title: '选择要对外托管的文件夹',
+      properties: ['openDirectory'],
+    });
+    return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
+  });
 
   ipcMain.handle('update:get', () => currentUpdate);
   ipcMain.handle('update:check', () => checkForUpdates());

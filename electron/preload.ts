@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('api', {
   stop: () => ipcRenderer.invoke('tunnel:stop'),
   copy: (text: string) => ipcRenderer.invoke('clipboard:write', text),
   openExternal: (url: string) => ipcRenderer.invoke('shell:open', url),
+  chooseDirectory: () => ipcRenderer.invoke('dialog:openDirectory'),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
   onUpdate: (cb: (state: UpdateState) => void) => {
