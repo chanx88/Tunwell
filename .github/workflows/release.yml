@@ -50,11 +50,18 @@ jobs:
       - name: Fetch cloudflared for this platform
         shell: bash
         run: |
+          set +e
           if [ -n "${{ matrix.setup_platform }}" ]; then
-            npm run setup -- --platform=${{ matrix.setup_platform }} --arch=${{ matrix.setup_arch }}
+            npm run setup -- --platform=${{ matrix.setup_platform }} --arch=${{ matrix.setup_arch }} 2>&1 | tee setup.log
           else
-            npm run setup
+            npm run setup 2>&1 | tee setup.log
           fi
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            msg=$(tail -n 25 setup.log | tr '\n' ' ' | sed 's/%/%25/g')
+            echo "::error title=cloudflared setup failed::$msg"
+          fi
+          exit $status
 
       - name: Build frontend
         run: npm run build
