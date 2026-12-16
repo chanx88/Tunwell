@@ -189,7 +189,8 @@ export default function App() {
 
           <p className="hint">
             按最长前缀匹配，例如 <code>/api</code> 优先于 <code>/</code>。若前端站点挂在子路径（如 <code>/admin</code>），
-            记得在 Vite 里设置 <code>base: '/admin/'</code>。
+            记得在 Vite 里设置 <code>base: '/admin/'</code>。转发时会把 <code>Host</code> 改写为目标服务地址（原始 Host 保留在{' '}
+            <code>X-Forwarded-Host</code>），因此 Vite 等开发服务器的域名校验不会拦截 <code>*.trycloudflare.com</code>。
           </p>
         </section>
 

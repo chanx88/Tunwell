@@ -26,6 +26,7 @@ function upstream(port, name) {
           url: req.url,
           host: req.headers.host,
           xff: req.headers['x-forwarded-for'] || null,
+          xfh: req.headers['x-forwarded-host'] || null,
         })
       );
     });
@@ -78,6 +79,8 @@ function get(url) {
     let j = JSON.parse(r.body);
     check(r.status === 200 && j.service === 'site', '/ → 网站服务');
     check(j.xff && j.xff.includes('127.0.0.1'), '附加 X-Forwarded-For');
+    check(j.host === '127.0.0.1:15181', `Host 改写为目标地址（${j.host}）`);
+    check(j.xfh === `127.0.0.1:${proxy.port}`, `原始 Host 保留在 X-Forwarded-Host（${j.xfh}）`);
 
     r = await get(`${base}/api/ping?x=1`);
     j = JSON.parse(r.body);

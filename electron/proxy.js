@@ -63,7 +63,9 @@ async function startProxy({ port, routes, onLog }) {
   const proxy = httpProxy.createProxyServer({
     xfwd: true,
     ws: true,
-    changeOrigin: false,
+    // 把 Host 改写为目标服务地址（原始 Host 仍通过 X-Forwarded-Host 传递）。
+    // 否则 Vite dev server / Next.js / Django 等会因 Host 校验拦截 *.trycloudflare.com 域名。
+    changeOrigin: true,
     proxyTimeout: 0,
     timeout: 0,
   });
