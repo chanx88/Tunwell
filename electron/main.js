@@ -388,7 +388,9 @@ async function startFlow(rawConfig) {
           continue;
         }
         if (err.code === 'RATE_LIMITED' && retries >= RATE_LIMIT_RETRY_DELAYS.length) {
-          const exhausted = new Error('Cloudflare 临时限流（HTTP 429），已自动重试 3 次仍未恢复，请等待 1~2 分钟后手动重试');
+          const exhausted = new Error(
+            'Cloudflare 临时限流（HTTP 429），已自动重试 3 次仍未恢复。请等待 1~2 分钟后手动重试；若持续出现，请检查是否开启了 VPN/代理/加速器（Cloudflare 按公网出口 IP 限流），或更换网络后再试'
+          );
           exhausted.code = 'RATE_LIMITED';
           throw exhausted;
         }

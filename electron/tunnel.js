@@ -143,7 +143,7 @@ function startTunnel({ localUrl, protocol = 'http2', timeoutMs = 45000, onLog, o
         let msg = `cloudflared 提前退出 (code=${code}, signal=${signal})`;
         let code2 = 'EXIT';
         if (/\b429\b|Too Many Requests/i.test(joined)) {
-          msg = 'Cloudflare 临时限流（HTTP 429），请等待 1~2 分钟后重试';
+          msg = 'Cloudflare 临时限流（HTTP 429）：当前公网出口 IP 申请免费隧道过于频繁，请等待 1~2 分钟后重试；若持续出现，请检查是否开启了 VPN/代理/加速器，或更换网络';
           code2 = 'RATE_LIMITED';
         } else if (/failed to request quick Tunnel|Tunnelstore/i.test(joined)) {
           msg = '向 Cloudflare 申请临时隧道失败，请检查网络后重试';
