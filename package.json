@@ -1,0 +1,100 @@
+{
+  "name": "tunwell",
+  "productName": "Tunwell",
+  "version": "0.1.0",
+  "private": true,
+  "description": "跨平台（macOS / Windows / Linux）家庭公网服务器：配置内网服务地址，一键返回公网访问地址",
+  "author": "Tunwell",
+  "main": "electron/main.js",
+  "scripts": {
+    "setup": "node scripts/fetch-cloudflared.mjs",
+    "icons": "node scripts/gen-tray-icon.cjs",
+    "dev": "concurrently -k -n vite,electron -c cyan,green \"vite\" \"wait-on tcp:127.0.0.1:5273 && node scripts/start-electron.cjs\"",
+    "start": "node scripts/start-electron.cjs",
+    "build": "vite build",
+    "test": "node scripts/test-proxy.cjs",
+    "smoke": "node scripts/smoke-test.cjs",
+    "demo": "node scripts/demo-services.cjs",
+    "pack": "npm run build && electron-builder --dir",
+    "dist": "npm run build && electron-builder",
+    "dist:mac": "npm run build && electron-builder --mac",
+    "dist:win": "npm run build && electron-builder --win",
+    "dist:linux": "npm run build && electron-builder --linux"
+  },
+  "dependencies": {
+    "http-proxy": "^1.18.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "electron": "^33.0.0",
+    "electron-builder": "^26.18.0",
+    "vite": "^6.0.0",
+    "wait-on": "^8.0.1"
+  },
+  "build": {
+    "appId": "com.tunwell.app",
+    "productName": "Tunwell",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/bin",
+        "to": "bin",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "resources/icons",
+        "to": "icons",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.developer-tools",
+      "icon": "resources/icons/icon.icns",
+      "identity": null
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "resources/icons/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Network",
+      "icon": "resources/icons/icon.png"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "dcc123456",
+        "repo": "Tunwell"
+      }
+    ]
+  }
+}

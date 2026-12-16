@@ -1,0 +1,321 @@
+import { useEffect, useRef, useState } from 'react';
+
+const EMPTY_RUNTIME = { status: 'stopped', publicUrl: null, proxyPort: null, error: null, logs: [] };
+
+const STATUS_TEXT = {
+  stopped: '未启动',
+  starting: '启动中…',
+  running: '运行中',
+  stopping: '停止中…',
+  error: '出错',
+};
+
+function uniquePath(routes, base = '/api') {
+  const used = new Set(routes.map((r) => r.path));
+  if (!used.has(base)) return base;
+  let i = 2;
+  while (used.has(`${base}-${i}`)) i += 1;
+  return `${base}-${i}`;
+}
+
+export default function App() {
+  const [config, setConfig] = useState(null);
+  const [runtime, setRuntime] = useState(EMPTY_RUNTIME);
+  const [copied, setCopied] = useState(false);
+  const logRef = useRef(null);
+  const skipSave = useRef(true);
+
+  useEffect(() => {
+    let alive = true;
+    window.api.getState().then(({ config: cfg, runtime: rt }) => {
+      if (!alive) return;
+      setConfig(cfg);
+      setRuntime((prev) => ({ ...prev, ...rt }));
+      skipSave.current = true;
+    });
+    const offState = window.api.onState((s) => setRuntime((prev) => ({ ...prev, ...s })));
+    const offLog = window.api.onLog((logs) => setRuntime((prev) => ({ ...prev, logs })));
+    return () => {
+      alive = false;
+      offState();
+      offLog();
+    };
+  }, []);
+
+  // 配置改动自动保存（防抖）
+  useEffect(() => {
+    if (!config) return;
+    if (skipSave.current) {
+      skipSave.current = false;
+      return;
+    }
+    const t = setTimeout(() => {
+      window.api.saveConfig(config);
+    }, 400);
+    return () => clearTimeout(t);
+  }, [config]);
+
+  // 主题：默认浅色
+  useEffect(() => {
+    document.documentElement.dataset.theme = config?.theme === 'dark' ? 'dark' : 'light';
+  }, [config?.theme]);
+
+  useEffect(() => {
+    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+  }, [runtime.logs]);
+
+  if (!config) {
+    return <div className="app loading">加载中…</div>;
+  }
+
+  const { status, publicUrl, proxyPort, error, logs } = runtime;
+  const locked = status === 'running' || status === 'starting' || status === 'stopping';
+  const busy = status === 'starting' || status === 'stopping';
+  const dark = config.theme === 'dark';
+
+  const updateRoute = (index, patch) => {
+    setConfig((prev) => ({
+      ...prev,
+      routes: prev.routes.map((r, i) => (i === index ? { ...r, ...patch } : r)),
+    }));
+  };
+
+  const addRoute = () => {
+    setConfig((prev) => ({
+      ...prev,
+      routes: [...prev.routes, { path: uniquePath(prev.routes), target: 'http://127.0.0.1:3000', stripPrefix: false }],
+    }));
+  };
+
+  const removeRoute = (index) => {
+    setConfig((prev) => ({ ...prev, routes: prev.routes.filter((_, i) => i !== index) }));
+  };
+
+  const handleStart = async () => {
+    const snap = await window.api.start(config);
+    setRuntime((prev) => ({ ...prev, ...snap }));
+  };
+
+  const handleStop = async () => {
+    const snap = await window.api.stop();
+    setRuntime((prev) => ({ ...prev, ...snap }));
+  };
+
+  const handleCopy = async () => {
+    if (!publicUrl) return;
+    await window.api.copy(publicUrl);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <div className="app">
+      <header className="titlebar">
+        <div>
+          <h1>Tunwell</h1>
+          <p className="subtitle">把本机服务通过 Cloudflare 隧道暴露到公网</p>
+        </div>
+        <div className="titlebar-right">
+          <button
+            className="btn btn-theme"
+            title={dark ? '切换到浅色主题' : '切换到深色主题'}
+            onClick={() => setConfig((prev) => ({ ...prev, theme: dark ? 'light' : 'dark' }))}
+          >
+            {dark ? '☀ 浅色' : '☾ 深色'}
+          </button>
+          <span className={`pill pill-${status}`}>
+            <i className="dot" />
+            {STATUS_TEXT[status] || status}
+          </span>
+        </div>
+      </header>
+
+      <main className="content">
+        <section className="card">
+          <div className="card-head">
+            <h2>服务路由</h2>
+            <button className="btn btn-ghost" onClick={addRoute} disabled={locked}>
+              + 添加路由
+            </button>
+          </div>
+
+          <div className="routes">
+            <div className="route route-head">
+              <span>路径前缀</span>
+              <span>目标地址（本机服务）</span>
+              <span className="center">剥离前缀</span>
+              <span />
+            </div>
+
+            {config.routes.length === 0 && (
+              <div className="empty">还没有路由，点击右上角「+ 添加路由」</div>
+            )}
+
+            {config.routes.map((route, index) => (
+              <div className="route" key={index}>
+                <input
+                  className="input mono"
+                  value={route.path}
+                  placeholder="/"
+                  disabled={locked}
+                  onChange={(e) => updateRoute(index, { path: e.target.value })}
+                />
+                <input
+                  className="input mono"
+                  value={route.target}
+                  placeholder="http://127.0.0.1:5173"
+                  disabled={locked}
+                  onChange={(e) => updateRoute(index, { target: e.target.value })}
+                />
+                <label className="center checkbox" title="转发时去掉路径前缀">
+                  <input
+                    type="checkbox"
+                    checked={!!route.stripPrefix}
+                    disabled={locked}
+                    onChange={(e) => updateRoute(index, { stripPrefix: e.target.checked })}
+                  />
+                </label>
+                <button
+                  className="btn btn-icon"
+                  title="删除"
+                  disabled={locked}
+                  onClick={() => removeRoute(index)}
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <p className="hint">
+            按最长前缀匹配，例如 <code>/api</code> 优先于 <code>/</code>。若前端站点挂在子路径（如 <code>/admin</code>），
+            记得在 Vite 里设置 <code>base: '/admin/'</code>。
+          </p>
+        </section>
+
+        <section className="card row-card">
+          <div className="field">
+            <label>本地代理端口</label>
+            <input
+              className="input mono"
+              type="number"
+              min="1024"
+              max="65535"
+              value={config.proxyPort}
+              disabled={locked}
+              onChange={(e) => setConfig((prev) => ({ ...prev, proxyPort: Number(e.target.value) || 8080 }))}
+            />
+            <span className="hint-inline">被占用会自动顺延</span>
+          </div>
+          <div className="field">
+            <label>隧道协议</label>
+            <select
+              className="input"
+              value={config.protocol}
+              disabled={locked}
+              onChange={(e) => setConfig((prev) => ({ ...prev, protocol: e.target.value }))}
+            >
+              <option value="http2">http2（推荐，兼容性更好）</option>
+              <option value="quic">quic（UDP，可能被网络拦截）</option>
+            </select>
+          </div>
+        </section>
+
+        <section className="card action-card">
+          {!locked ? (
+            <button className="btn btn-primary btn-lg" onClick={handleStart} disabled={busy}>
+              {status === 'error' ? '重新启动隧道' : '启动隧道'}
+            </button>
+          ) : (
+            <button className="btn btn-danger btn-lg" onClick={handleStop} disabled={busy}>
+              {status === 'starting' ? '正在获取公网地址…' : '停止隧道'}
+            </button>
+          )}
+          <div className="action-meta">
+            {status === 'running' && proxyPort && (
+              <span>
+                本地反代 <code>http://127.0.0.1:{proxyPort}</code>
+              </span>
+            )}
+            {status === 'starting' && <span>正在启动本地代理与 cloudflared 隧道…</span>}
+            {status === 'stopped' && <span>启动后将会生成一个临时公网地址</span>}
+          </div>
+        </section>
+
+        {error && <div className="alert alert-error">{error}</div>}
+
+        {publicUrl && (
+          <section className="card url-card">
+            <div className="url-label">公网访问地址</div>
+            <div className="url-row">
+              <code className="url-text">{publicUrl}</code>
+              <button className="btn" onClick={handleCopy}>
+                {copied ? '已复制 ✓' : '复制'}
+              </button>
+              <button className="btn" onClick={() => window.api.openExternal(publicUrl)}>
+                打开
+              </button>
+            </div>
+            <p className="hint">
+              这是 Quick Tunnel 临时地址，每次重启隧道都会变化。外网设备直接访问该地址即可，无需同一 Wi-Fi。
+            </p>
+          </section>
+        )}
+
+        <section className="card">
+          <div className="card-head">
+            <h2>系统设置</h2>
+          </div>
+
+          <div className="setting-row">
+            <div className="setting-text">
+              <div className="setting-title">开机自启</div>
+              <div className="setting-desc">登录系统后自动在后台启动，配合托盘常驻，不用每次手动打开</div>
+            </div>
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={!!config.autoStart}
+                onChange={(e) => setConfig((prev) => ({ ...prev, autoStart: e.target.checked }))}
+              />
+              <span className="switch-track">
+                <span className="switch-knob" />
+              </span>
+            </label>
+          </div>
+
+          <div className="setting-row">
+            <div className="setting-text">
+              <div className="setting-title">防止休眠断线</div>
+              <div className="setting-desc">隧道运行期间阻止系统空闲休眠（macOS 用 caffeinate，Windows / Linux 用系统电源锁），避免公网地址失效</div>
+            </div>
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={config.preventSleep !== false}
+                onChange={(e) => setConfig((prev) => ({ ...prev, preventSleep: e.target.checked }))}
+              />
+              <span className="switch-track">
+                <span className="switch-knob" />
+              </span>
+            </label>
+          </div>
+
+          <p className="hint">
+            托盘常驻：关闭窗口只会隐藏到系统托盘（macOS 菜单栏 / Windows 通知区域 / Linux 状态栏），隧道继续运行；点击托盘图标可查看状态、启动/停止或退出。
+          </p>
+        </section>
+
+        <section className="card log-card">
+          <div className="card-head">
+            <h2>运行日志</h2>
+            <span className="hint-inline">{logs.length} 行</span>
+          </div>
+          <pre className="log" ref={logRef}>
+            {logs.length ? logs.join('\n') : '暂无日志'}
+          </pre>
+        </section>
+      </main>
+    </div>
+  );
+}
