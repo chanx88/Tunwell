@@ -3,12 +3,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFileSync, ChildProcess } from 'node:child_process';
-import type { Protocol } from './types';
+import type { Protocol, TunnelMode } from './types';
 
 type CodedError = Error & { code?: string; cancelled?: boolean };
 
 // Quick Tunnel 地址形如 https://<random>.trycloudflare.com，需排除 api.trycloudflare.com
 const URL_RE = /https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/;
+// Named Tunnel 连接成功标志：cloudflared 打印 "Registered tunnel connection"
+const NAMED_READY_RE = /Registered tunnel connection/i;
 
 // 记录所有存活的 cloudflared 子进程，防止失败/超时路径残留孤儿进程
 const activeChildren = new Set<ChildProcess>();
@@ -67,13 +69,17 @@ function resolveBinary() {
 }
 
 /**
- * 启动 cloudflared Quick Tunnel
- * @param {{ localUrl: string, protocol?: string, timeoutMs?: number, onLog?: Function, onExit?: Function }} opts
+ * 启动 cloudflared 隧道
+ * - quick 模式：Quick Tunnel，无需账号，返回随机 *.trycloudflare.com 地址
+ * - named 模式：使用 Token 连接预创建的固定域名隧道，返回配置的 hostname
  * @returns {Promise<{ url: string, stop: () => void }>}
  */
-function startTunnel({ localUrl, protocol = 'http2', timeoutMs = 45000, onLog, onExit }: {
+function startTunnel({ localUrl, protocol = 'http2', mode = 'quick', token = '', hostname = '', timeoutMs = 45000, onLog, onExit }: {
   localUrl: string;
   protocol?: Protocol;
+  mode?: TunnelMode;
+  token?: string;
+  hostname?: string;
   timeoutMs?: number;
   onLog?: (line: string) => void;
   onExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
@@ -85,8 +91,20 @@ function startTunnel({ localUrl, protocol = 'http2', timeoutMs = 45000, onLog, o
       return;
     }
 
-    const args = ['tunnel', '--url', localUrl, '--no-autoupdate'];
-    if (protocol) args.push('--protocol', protocol);
+    const isNamed = mode === 'named';
+    if (isNamed && !token) {
+      const err: CodedError = new Error('固定域名隧道需要先配置 Token');
+      err.code = 'NO_TOKEN';
+      reject(err);
+      return;
+    }
+
+    // named 模式用 `tunnel run --token`，成功标志是 Registered tunnel connection；
+    // quick 模式用 `tunnel --url`，成功标志是日志里出现 trycloudflare 地址。
+    const args = isNamed
+      ? ['tunnel', '--no-autoupdate', 'run', '--token', token]
+      : ['tunnel', '--url', localUrl, '--no-autoupdate'];
+    if (!isNamed && protocol) args.push('--protocol', protocol);
 
     let child: ChildProcess;
     try {
@@ -111,11 +129,20 @@ function startTunnel({ localUrl, protocol = 'http2', timeoutMs = 45000, onLog, o
         if (tail.length > 40) tail.shift();
         onLog?.(line);
         if (!settled) {
-          const m = line.match(URL_RE);
-          if (m) {
+          let publicUrl: string | null = null;
+          if (isNamed) {
+            if (NAMED_READY_RE.test(line)) {
+              // 固定域名由用户配置，cloudflared 日志不含对外 URL
+              publicUrl = hostname ? `https://${hostname.replace(/^https?:\/\//, '').replace(/\/+$/, '')}` : '(固定域名隧道已连接)';
+            }
+          } else {
+            const m = line.match(URL_RE);
+            if (m) publicUrl = m[0];
+          }
+          if (publicUrl) {
             settled = true;
             clearTimeout(timer as NodeJS.Timeout);
-            resolve({ url: m[0], stop });
+            resolve({ url: publicUrl, stop });
           }
         }
       }
@@ -129,7 +156,9 @@ function startTunnel({ localUrl, protocol = 'http2', timeoutMs = 45000, onLog, o
       } catch {
         /* ignore */
       }
-      const err: CodedError = new Error(`获取公网地址超时（${Math.round(timeoutMs / 1000)}s）`);
+      const err: CodedError = isNamed
+        ? new Error(`固定域名隧道连接超时（${Math.round(timeoutMs / 1000)}s），请检查 Token 是否有效、域名是否已在 Cloudflare 后台配置`)
+        : new Error(`获取公网地址超时（${Math.round(timeoutMs / 1000)}s）`);
       err.code = 'TIMEOUT';
       reject(err);
     }, timeoutMs);
@@ -151,7 +180,16 @@ function startTunnel({ localUrl, protocol = 'http2', timeoutMs = 45000, onLog, o
         const joined = tail.join('\n');
         let msg = `cloudflared 提前退出 (code=${code}, signal=${signal})`;
         let code2 = 'EXIT';
-        if (/\b429\b|Too Many Requests/i.test(joined)) {
+        if (isNamed) {
+          // named 模式不会触发 Quick Tunnel 的 429，重点提示 token / 权限 / 域名问题
+          if (/unauthorized|invalid token|authentication|403/i.test(joined)) {
+            msg = '固定域名隧道认证失败：Token 无效或已过期，请在 Cloudflare 后台重新生成 Token 并粘贴到设置中';
+            code2 = 'AUTH_FAILED';
+          } else {
+            msg = `固定域名隧道连接失败 (code=${code}, signal=${signal})，请检查 Token、网络与 Cloudflare 隧道配置`;
+            code2 = 'NAMED_EXIT';
+          }
+        } else if (/\b429\b|Too Many Requests/i.test(joined)) {
           msg = 'Cloudflare 临时限流（HTTP 429）：当前公网出口 IP 申请免费隧道过于频繁，请等待 1~2 分钟后重试；若持续出现，请检查是否开启了 VPN/代理/加速器，或更换网络';
           code2 = 'RATE_LIMITED';
         } else if (/failed to request quick Tunnel|Tunnelstore/i.test(joined)) {

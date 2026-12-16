@@ -21,7 +21,8 @@ import { loadConfig, saveConfig } from './config';
 import { startProxy } from './proxy';
 import { startTunnel, killAllTunnels, resourceRoot } from './tunnel';
 import { initUpdater, checkForUpdates, installUpdate } from './updater';
-import type { AppConfig, RuntimeState, UpdateState } from './types';
+import { saveToken, loadToken, clearToken, tokenStatus } from './credentials';
+import type { AppConfig, RuntimeState, UpdateState, TokenStatus } from './types';
 import type { BrowserWindowConstructorOptions } from 'electron';
 
 type CodedError = Error & { code?: string; cancelled?: boolean };
@@ -97,6 +98,14 @@ function snapshot(): RuntimeState {
 function validateConfig(cfg: AppConfig | null | undefined): string | null {
   if (!cfg || !Array.isArray(cfg.routes) || cfg.routes.length === 0) {
     return '请至少配置一条路由（路径 → 内网服务地址）';
+  }
+  if (cfg.tunnelMode === 'named') {
+    if (!cfg.hostname || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(cfg.hostname)) {
+      return '固定域名隧道需要填写有效的域名（例如 tunwell.example.com）';
+    }
+    if (!loadToken()) {
+      return '固定域名隧道需要先在设置中保存 Cloudflare Tunnel Token';
+    }
   }
   for (const r of cfg.routes) {
     if (r.type === 'static') {
@@ -368,6 +377,7 @@ async function startFlow(rawConfig: AppConfig): Promise<RuntimeState> {
   cleanup();
   runtime.logs = [];
   setRuntime({ status: 'starting', error: null, publicUrl: null, proxyPort: null });
+  pushLog(`[tunnel] 隧道模式：${cfg.tunnelMode === 'named' ? `固定域名（${cfg.hostname}）` : '临时域名（Quick Tunnel）'}`);
 
   try {
     proxyHandle = await startProxy({
@@ -384,6 +394,9 @@ async function startFlow(rawConfig: AppConfig): Promise<RuntimeState> {
         tunnel = await startTunnel({
           localUrl: `http://127.0.0.1:${proxyHandle.port}`,
           protocol: cfg.protocol,
+          mode: cfg.tunnelMode,
+          hostname: cfg.hostname,
+          token: cfg.tunnelMode === 'named' ? loadToken() || '' : '',
           onLog: pushLog,
           onExit: (code, signal) => {
             if (runtime.status === 'running') {
@@ -503,7 +516,13 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-  ipcMain.handle('state:get', () => ({ config: loadConfig(), runtime: snapshot(), update: currentUpdate, version: app.getVersion() }));
+  ipcMain.handle('state:get', () => ({
+    config: loadConfig(),
+    runtime: snapshot(),
+    update: currentUpdate,
+    version: app.getVersion(),
+    token: tokenStatus(),
+  }));
 
   ipcMain.handle('config:save', (_e, cfg) => {
     const before = loadConfig();
@@ -535,6 +554,21 @@ app.whenReady().then(() => {
       properties: ['openDirectory'],
     });
     return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
+  });
+
+  // Token 只接收「写入」与「状态查询」，绝不提供读取明文给渲染层的接口
+  ipcMain.handle('token:status', () => tokenStatus());
+  ipcMain.handle('token:save', (_e, token: string) => {
+    const result = saveToken(token);
+    if (result.ok) {
+      pushLog(`[tunnel] Cloudflare Token 已保存（${result.encrypted ? '系统加密存储' : 'Base64 混淆存储，系统不支持加密'}）`);
+    }
+    return { ...result, status: tokenStatus() };
+  });
+  ipcMain.handle('token:clear', () => {
+    clearToken();
+    pushLog('[tunnel] Cloudflare Token 已清除');
+    return tokenStatus();
   });
 
   ipcMain.handle('update:get', () => currentUpdate);

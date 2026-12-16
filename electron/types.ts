@@ -12,6 +12,7 @@ export interface Route {
 
 export type Protocol = 'http2' | 'quic';
 export type Theme = 'light' | 'dark';
+export type TunnelMode = 'quick' | 'named';
 
 export const ACCENT_COLORS = [
   { id: 'blue', label: '海蓝', value: '#2f6fed', value2: '#235fd8' },
@@ -31,6 +32,17 @@ export interface AppConfig {
   autoStart: boolean;
   preventSleep: boolean;
   routes: Route[];
+  /** 隧道模式：quick 临时域名 / named 固定域名（需 token + hostname） */
+  tunnelMode: TunnelMode;
+  /** Named Tunnel 绑定的固定域名，例如 tunwell.example.com */
+  hostname: string;
+}
+
+/** Token 仅在主进程内通过 safeStorage 加密存取，绝不下发到渲染层，故不放进 AppConfig */
+export interface TokenStatus {
+  configured: boolean;
+  /** 当前系统是否支持加密存储（false 时 token 以明文落盘，需注意本机安全） */
+  encryptionAvailable: boolean;
 }
 
 export type RuntimeStatus = 'stopped' | 'starting' | 'running' | 'stopping' | 'error';

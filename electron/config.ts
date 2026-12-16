@@ -14,6 +14,8 @@ const DEFAULTS: AppConfig = {
   autoStart: false,
   preventSleep: true,
   routes: [{ path: '/', target: 'http://127.0.0.1:5173', dir: '', type: 'proxy', stripPrefix: false }],
+  tunnelMode: 'quick',
+  hostname: '',
 };
 
 function configPath() {
@@ -31,6 +33,13 @@ function normalizeTarget(t: unknown) {
   let out = String(t || '').trim();
   if (!/^https?:\/\//i.test(out)) out = 'http://' + out;
   return out.replace(/\/+$/, '');
+}
+
+// 固定域名：去掉协议、路径、端口前的空白，只保留 host
+function normalizeHostname(h: unknown) {
+  let out = String(h || '').trim();
+  out = out.replace(/^https?:\/\//i, '').split('/')[0].trim();
+  return out;
 }
 
 function sanitize(input: Partial<AppConfig> | null | undefined): AppConfig {
@@ -63,6 +72,8 @@ function sanitize(input: Partial<AppConfig> | null | undefined): AppConfig {
     autoStart: !!cfg.autoStart,
     preventSleep: cfg.preventSleep !== false,
     routes,
+    tunnelMode: cfg.tunnelMode === 'named' ? 'named' : 'quick',
+    hostname: cfg.tunnelMode === 'named' ? normalizeHostname(cfg.hostname) : '',
   };
 }
 

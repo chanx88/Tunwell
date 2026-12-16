@@ -846,6 +846,49 @@ select.input {
   flex-shrink: 0;
 }
 
+/* 纵向设置行：文案在上，控件在下，适合 token/hostname 等长输入 */
+.setting-row-col {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.setting-row-col .setting-text {
+  width: 100%;
+}
+.setting-row-col > .input,
+.setting-row-col > .segmented {
+  width: 100%;
+}
+.setting-row-col > .segmented button {
+  flex: 1;
+}
+
+.token-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--border);
+  color: var(--muted);
+  vertical-align: middle;
+}
+.token-badge.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.token-actions {
+  display: flex;
+  gap: 8px;
+}
+.token-help {
+  line-height: 1.6;
+}
+.token-help code {
+  font-size: 11px;
+}
+
 .modal-overlay {
   align-items: center;
   justify-content: center;

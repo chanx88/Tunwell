@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { ACCENT_COLORS } from '../electron/types';
-import type { AppConfig, RuntimeState, Route, Protocol, UpdateState } from '../electron/types';
+import type { AppConfig, RuntimeState, Route, Protocol, UpdateState, TokenStatus } from '../electron/types';
 
 const EMPTY_RUNTIME: RuntimeState = { status: 'stopped', publicUrl: null, proxyPort: null, error: null, logs: [] };
 const EMPTY_UPDATE: UpdateState = {
   status: 'idle', version: null, notes: null, progress: 0, error: null, downloadUrl: null,
 };
+const EMPTY_TOKEN: TokenStatus = { configured: false, encryptionAvailable: false };
 
 const STATUS_TEXT: Record<RuntimeState['status'], string> = {
   stopped: '未启动',
@@ -27,6 +28,9 @@ export default function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [runtime, setRuntime] = useState<RuntimeState>(EMPTY_RUNTIME);
   const [update, setUpdate] = useState<UpdateState>(EMPTY_UPDATE);
+  const [tokenStatus, setTokenStatus] = useState<TokenStatus>(EMPTY_TOKEN);
+  const [tokenInput, setTokenInput] = useState('');
+  const [tokenSaved, setTokenSaved] = useState(false);
   const [version, setVersion] = useState('');
   const [copied, setCopied] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -37,12 +41,13 @@ export default function App() {
 
   useEffect(() => {
     let alive = true;
-    window.api.getState().then(({ config: cfg, runtime: rt, update: u, version: v }) => {
+    window.api.getState().then(({ config: cfg, runtime: rt, update: u, version: v, token }) => {
       if (!alive) return;
       setConfig(cfg);
       setRuntime((prev) => ({ ...prev!, ...rt }));
       if (u) setUpdate(u);
       if (v) setVersion(v);
+      if (token) setTokenStatus(token);
       skipSave.current = true;
     });
     const offState = window.api.onState((s) => setRuntime((prev) => ({ ...prev!, ...s })));
@@ -168,6 +173,25 @@ export default function App() {
 
   const handleCheckUpdate = async () => {
     setUpdate(await window.api.checkUpdate());
+  };
+
+  const handleSaveToken = async () => {
+    if (!tokenInput.trim()) return;
+    const res = await window.api.saveToken(tokenInput.trim());
+    if (res.ok) {
+      setTokenStatus(res.status);
+      setTokenInput('');
+      setTokenSaved(true);
+      setTimeout(() => setTokenSaved(false), 1800);
+    } else {
+      setTokenStatus(res.status);
+      alert(res.error || '保存 Token 失败');
+    }
+  };
+
+  const handleClearToken = async () => {
+    setTokenStatus(await window.api.clearToken());
+    setTokenInput('');
   };
 
   const handleCopyLogs = async () => {
@@ -308,8 +332,15 @@ export default function App() {
                 本地反代 <code>http://127.0.0.1:{proxyPort}</code>
               </span>
             )}
-            {status === 'starting' && <span>正在启动本地代理与 cloudflared 隧道…（遇到 Cloudflare 限流会自动等待重试）</span>}
-            {status === 'stopped' && <span>启动后将会生成一个临时公网地址</span>}
+            {status === 'starting' && (
+              <span>
+                正在启动本地代理与 cloudflared 隧道…
+                {config.tunnelMode === 'quick' ? '（遇到 Cloudflare 限流会自动等待重试）' : ''}
+              </span>
+            )}
+            {status === 'stopped' && (
+              <span>{config.tunnelMode === 'named' ? '启动后将连接到你的固定域名' : '启动后将会生成一个临时公网地址'}</span>
+            )}
           </div>
         </section>
 
@@ -337,7 +368,9 @@ export default function App() {
               <button className="btn" onClick={() => window.api.openExternal(publicUrl)}>打开</button>
             </div>
             <p className="hint">
-              这是 Quick Tunnel 临时地址，每次重启隧道都会变化。外网设备直接访问该地址即可，无需同一 Wi-Fi。
+              {config.tunnelMode === 'named'
+                ? '这是你配置的固定域名，重启隧道后地址保持不变。请先在 Cloudflare 后台把该域名 CNAME 指向你的隧道。'
+                : '这是 Quick Tunnel 临时地址，每次重启隧道都会变化。外网设备直接访问该地址即可，无需同一 Wi-Fi。'}
             </p>
           </section>
         )}
@@ -450,7 +483,85 @@ export default function App() {
                     <option value="quic">quic</option>
                   </select>
                 </div>
+                <div className="setting-row setting-row-col">
+                  <div className="setting-text">
+                    <div className="setting-title">域名模式</div>
+                    <div className="setting-desc">临时域名每次变动；固定域名需自备 Cloudflare Tunnel</div>
+                  </div>
+                  <div className="segmented">
+                    <button
+                      className={config.tunnelMode !== 'named' ? 'active' : ''}
+                      disabled={locked}
+                      onClick={() => setConfig((prev) => ({ ...prev!, tunnelMode: 'quick' }))}
+                    >
+                      临时域名
+                    </button>
+                    <button
+                      className={config.tunnelMode === 'named' ? 'active' : ''}
+                      disabled={locked}
+                      onClick={() => setConfig((prev) => ({ ...prev!, tunnelMode: 'named' }))}
+                    >
+                      固定域名
+                    </button>
+                  </div>
+                </div>
               </div>
+
+              {config.tunnelMode === 'named' && (
+                <div className="setting-group">
+                  <h3>固定域名设置</h3>
+                  <div className="setting-row setting-row-col">
+                    <div className="setting-text">
+                      <div className="setting-title">固定域名</div>
+                      <div className="setting-desc">已在 Cloudflare 后台绑定到隧道的域名，如 tunwell.example.com</div>
+                    </div>
+                    <input
+                      className="input mono"
+                      placeholder="tunwell.example.com"
+                      value={config.hostname}
+                      disabled={locked}
+                      onChange={(e) => setConfig((prev) => ({ ...prev!, hostname: e.target.value }))}
+                    />
+                  </div>
+                  <div className="setting-row setting-row-col">
+                    <div className="setting-text">
+                      <div className="setting-title">
+                        Tunnel Token
+                        <span className={`token-badge ${tokenStatus.configured ? 'on' : ''}`}>
+                          {tokenStatus.configured ? '已配置' : '未配置'}
+                        </span>
+                      </div>
+                      <div className="setting-desc">
+                        {tokenStatus.encryptionAvailable
+                          ? 'Token 经系统加密后保存在本机，不会显示在界面或配置文件中'
+                          : '当前系统不支持加密存储，Token 将以混淆方式保存，请注意本机安全'}
+                      </div>
+                    </div>
+                    <input
+                      className="input mono"
+                      type="password"
+                      placeholder={tokenStatus.configured ? '已保存，输入可替换' : '粘贴 Cloudflare Tunnel Token'}
+                      value={tokenInput}
+                      disabled={locked}
+                      onChange={(e) => setTokenInput(e.target.value)}
+                    />
+                    <div className="token-actions">
+                      <button className="btn" disabled={locked || !tokenInput.trim()} onClick={() => void handleSaveToken()}>
+                        {tokenSaved ? '已保存 ✓' : '保存 Token'}
+                      </button>
+                      {tokenStatus.configured && (
+                        <button className="btn btn-ghost" disabled={locked} onClick={() => void handleClearToken()}>
+                          清除
+                        </button>
+                      )}
+                    </div>
+                    <div className="setting-desc token-help">
+                      获取方式：Cloudflare 后台 → Zero Trust → Networks → Tunnels → 创建隧道 → 复制 Token；
+                      并为该隧道配置 Public Hostname（指向 <code>http://127.0.0.1:{proxyPort || config.proxyPort}</code>）。
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="setting-group">
                 <h3>关于</h3>

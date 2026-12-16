@@ -1,7 +1,7 @@
 'use strict';
 
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AppConfig, RuntimeState, UpdateState } from './types';
+import type { AppConfig, RuntimeState, UpdateState, TokenStatus } from './types';
 
 contextBridge.exposeInMainWorld('api', {
   platform: process.platform,
@@ -14,6 +14,9 @@ contextBridge.exposeInMainWorld('api', {
   chooseDirectory: () => ipcRenderer.invoke('dialog:openDirectory'),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
+  getTokenStatus: () => ipcRenderer.invoke('token:status') as Promise<TokenStatus>,
+  saveToken: (token: string) => ipcRenderer.invoke('token:save', token) as Promise<{ ok: boolean; encrypted: boolean; error?: string; status: TokenStatus }>,
+  clearToken: () => ipcRenderer.invoke('token:clear') as Promise<TokenStatus>,
   onUpdate: (cb: (state: UpdateState) => void) => {
     const handler = (_e: unknown, state: UpdateState) => cb(state);
     ipcRenderer.on('update', handler);

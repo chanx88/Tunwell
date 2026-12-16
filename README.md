@@ -6,9 +6,11 @@
 
 ## 功能
 
-- 配置多条「路径前缀 → 本机服务地址」路由，最长前缀优先，可选剥离前缀
-- 内置本地反向代理（默认 `127.0.0.1:8080`，端口占用自动顺延），支持 WebSocket，自动改写 `Host` 头以兼容 Vite 等开发服务器的域名校验
-- 一键启动/停止 Cloudflare Quick Tunnel，返回可直接分享的 `https://xxx.trycloudflare.com` 地址
+- 配置多条路由，最长前缀优先：既支持「路径前缀 → 本机服务地址」反向代理（可选剥离前缀、支持 WebSocket），也支持「路径前缀 → 本地文件夹」静态目录托管
+- 静态目录托管：把前端 `dist` 等文件夹直接暴露成网站，支持 SPA `index.html` 回退、MIME/etag，并做了目录穿越防护
+- 内置本地反向代理（默认 `127.0.0.1:8080`，端口占用自动顺延），自动改写 `Host` 头以兼容 Vite 等开发服务器的域名校验
+- 两种隧道模式：**临时域名**（Quick Tunnel，返回 `https://xxx.trycloudflare.com`）与**固定域名**（Named Tunnel，用你自己的域名且重启不变）
+- Token 经系统钥匙串加密保存（macOS Keychain / Windows DPAPI / Linux libsecret），不明文出现在配置文件或界面
 - 托盘常驻、关闭窗口隐藏到托盘、开机自启、防休眠断线（macOS 用 `caffeinate`，其他平台用系统电源锁）
 - 浅色/深色主题与 5 种主题色；顶部状态点、设置抽屉、可拉伸的运行日志弹窗
 - Cloudflare 429 限流时自动退避重试（30s / 60s / 90s），可随时取消
@@ -30,6 +32,25 @@
 2. 点击「启动隧道」，等待几秒，界面会显示公网地址
 3. 复制公网地址到任意外网设备/浏览器即可访问；关闭窗口只会隐藏到托盘，隧道继续运行
 4. 配置（主题、开机自启、防休眠、代理端口、协议）都在右上角「⚙ 设置」抽屉里；运行日志在「☰ 日志」弹窗里，可拖动右下角调整大小
+
+### 用静态目录暴露一个前端项目（类似 nginx）
+
+1. 先在本地构建出静态文件夹（例如 `npm run build` 得到的 `dist/`）
+2. 在「服务路由」点「+ 添加路由」，把该行的「类型」切换为**静态目录**，点「选择」选中这个 `dist` 文件夹
+3. 路径前缀保持 `/` 表示站点根；若想挂在子路径（如 `/demo`），填 `/demo`，访问 `/demo/xxx` 会映射到目录内的 `xxx`
+4. 启动隧道后，外网即可直接访问这个站点；单页应用（React/Vue Router）的 history 路由会自动回退到 `index.html`
+
+### 用固定域名替代临时地址（Named Tunnel）
+
+临时地址每次重启都会变。若要固定域名（如 `tunwell.example.com`），需要自备一个 Cloudflare 账号和已绑定的域名：
+
+1. 在 Cloudflare Zero Trust 后台 → **Networks → Tunnels** 创建一个 Tunnel，复制它的 **Token**
+2. 在该 Tunnel 的 **Public Hostname** 里添加一条：域名填 `tunwell.example.com`，Service 选 `HTTP` 且地址为 `127.0.0.1:8080`（与 Tunwell 的本地代理端口一致）
+3. 在 DNS 里把该域名 CNAME 指向隧道（Cloudflare 后台通常会自动配置）
+4. 在 Tunwell 右上角「⚙ 设置 → 域名模式」切到**固定域名**，填入域名，并把 Token 粘贴到「Tunnel Token」后点「保存」
+5. 启动隧道，界面会显示你配置的固定域名，重启后保持不变
+
+> Token 只保存在本机：优先用系统钥匙串加密；若系统不支持加密，会以 Base64 混淆方式保存并在设置里提示。Token 不会出现在配置文件，也不会回传到界面（保存后输入框即清空）。
 
 配置文件位置（一般不需要手改）：
 
@@ -56,6 +77,22 @@
 请帮我配置 Tunwell：把本机 5173 端口的前端和 3000 端口的 API 暴露出去。
 前端路由为 /，API 路由为 /api（不剥离前缀），然后启动隧道并把公网地址告诉我。
 配置文件一般在 ~/Library/Application Support/Tunwell/config.json（macOS）。
+```
+
+**把本地 dist 文件夹暴露成网站：**
+
+```text
+请帮我配置 Tunwell 用静态目录模式暴露我本地的前端构建产物：
+路径为 /，类型选静态目录，目录指向项目里的 dist 文件夹，然后启动隧道并把公网地址告诉我。
+如果我不知道 dist 在哪，请自行在项目目录下找 npm run build 的产物。
+```
+
+**配置固定域名（需要提供 Token）：**
+
+```text
+请帮我配置 Tunwell 使用固定域名模式：域名是 <我的域名>，Cloudflare Tunnel Token 是 <我的 token>。
+请在设置里切到固定域名、填好域名并保存 Token，然后启动隧道确认显示的是固定域名。
+Token 不要写进任何配置文件或日志。
 ```
 
 **排查访问失败：**
@@ -92,6 +129,7 @@ npm run dist:linux     # 打包 AppImage/deb
 ## 已知限制
 
 - Quick Tunnel 地址随机且每次重启变化；Cloudflare 不保证可用性
-- 短时间内频繁申请隧道可能触发 HTTP 429（按**公网出口 IP** 限流）；若持续出现，请关闭 VPN/代理/加速器或更换网络
+- 短时间内频繁申请隧道可能触发 HTTP 429（按**公网出口 IP** 限流，仅临时域名模式）；若持续出现，请关闭 VPN/代理/加速器或更换网络
+- 固定域名（Named Tunnel）需要自备 Cloudflare 账号、域名与 Tunnel Token；部分 Linux 桌面环境无 keyring，Token 只能以混淆方式保存，安全性弱于系统钥匙串
 - 目前发布包中 macOS 仅提供 arm64（Apple Silicon）版本；Windows/Linux 为 x64
 - 应用未签名/公证，首次运行可能被系统安全提示拦截，需要手动放行
