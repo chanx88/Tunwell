@@ -1,7 +1,7 @@
 'use strict';
 
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AppConfig, RuntimeState } from './types';
+import type { AppConfig, RuntimeState, UpdateState } from './types';
 
 contextBridge.exposeInMainWorld('api', {
   platform: process.platform,
@@ -11,6 +11,13 @@ contextBridge.exposeInMainWorld('api', {
   stop: () => ipcRenderer.invoke('tunnel:stop'),
   copy: (text: string) => ipcRenderer.invoke('clipboard:write', text),
   openExternal: (url: string) => ipcRenderer.invoke('shell:open', url),
+  checkUpdate: () => ipcRenderer.invoke('update:check'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  onUpdate: (cb: (state: UpdateState) => void) => {
+    const handler = (_e: unknown, state: UpdateState) => cb(state);
+    ipcRenderer.on('update', handler);
+    return () => ipcRenderer.removeListener('update', handler);
+  },
   onState: (cb: (state: RuntimeState) => void) => {
     const handler = (_e: unknown, state: RuntimeState) => cb(state);
     ipcRenderer.on('state', handler);

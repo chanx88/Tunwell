@@ -518,6 +518,16 @@ select.input {
   user-select: text;
 }
 
+.alert-update {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  color: var(--accent);
+}
+
 .alert-error {
   background: var(--red-soft);
   border-color: var(--red-soft);

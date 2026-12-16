@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AppConfig, RuntimeState, Route, Protocol } from '../electron/types';
+import type { AppConfig, RuntimeState, Route, Protocol, UpdateState } from '../electron/types';
 
 const EMPTY_RUNTIME: RuntimeState = { status: 'stopped', publicUrl: null, proxyPort: null, error: null, logs: [] };
+const EMPTY_UPDATE: UpdateState = {
+  status: 'idle', version: null, notes: null, progress: 0, error: null, downloadUrl: null,
+};
 
 const STATUS_TEXT = {
   stopped: '未启动',
@@ -22,24 +25,28 @@ function uniquePath(routes: Route[], base = '/api') {
 export default function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [runtime, setRuntime] = useState<RuntimeState>(EMPTY_RUNTIME);
+  const [update, setUpdate] = useState<UpdateState>(EMPTY_UPDATE);
   const [copied, setCopied] = useState(false);
   const logRef = useRef<HTMLPreElement>(null);
   const skipSave = useRef(true);
 
   useEffect(() => {
     let alive = true;
-    window.api.getState().then(({ config: cfg, runtime: rt }) => {
+    window.api.getState().then(({ config: cfg, runtime: rt, update: u }) => {
       if (!alive) return;
       setConfig(cfg);
       setRuntime((prev) => ({ ...prev!, ...rt }));
+      if (u) setUpdate(u);
       skipSave.current = true;
     });
     const offState = window.api.onState((s) => setRuntime((prev) => ({ ...prev!, ...s })));
     const offLog = window.api.onLog((logs) => setRuntime((prev) => ({ ...prev!, logs })));
+    const offUpdate = window.api.onUpdate(setUpdate);
     return () => {
       alive = false;
       offState();
       offLog();
+      offUpdate();
     };
   }, []);
 
@@ -243,6 +250,19 @@ export default function App() {
             {status === 'stopped' && <span>启动后将会生成一个临时公网地址</span>}
           </div>
         </section>
+
+        {(update.status === 'available' || update.status === 'downloading' || update.status === 'installing') && (
+          <div className="alert alert-update">
+            <span>
+              {update.status === 'available' && `发现新版本 ${update.version}，点击右侧按钮下载安装`}
+              {update.status === 'downloading' && `正在下载 ${update.version}… ${update.progress}%`}
+              {update.status === 'installing' && '下载完成，正在打开安装包…'}
+            </span>
+            {update.status === 'available' && (
+              <button className="btn" onClick={() => void window.api.installUpdate()}>立即更新</button>
+            )}
+          </div>
+        )}
 
         {error && <div className="alert alert-error">{error}</div>}
 

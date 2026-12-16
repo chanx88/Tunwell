@@ -19,7 +19,8 @@ import {
 import { loadConfig, saveConfig } from './config';
 import { startProxy } from './proxy';
 import { startTunnel, killAllTunnels, resourceRoot } from './tunnel';
-import type { AppConfig, RuntimeState } from './types';
+import { initUpdater, checkForUpdates, installUpdate } from './updater';
+import type { AppConfig, RuntimeState, UpdateState } from './types';
 import type { BrowserWindowConstructorOptions } from 'electron';
 
 type CodedError = Error & { code?: string; cancelled?: boolean };
@@ -36,6 +37,14 @@ let caffeinateProc: ChildProcess | null = null;
 let powerBlockerId: number | null = null;
 let isQuitting = false;
 let retryWait: { cancel: () => void } | null = null; // 限流自动重试的等待句柄
+let currentUpdate: UpdateState = {
+  status: 'idle',
+  version: null,
+  notes: null,
+  progress: 0,
+  error: null,
+  downloadUrl: null,
+};
 
 // Cloudflare Quick Tunnel 429 限流后的自动重试等待（毫秒）
 const RATE_LIMIT_RETRY_DELAYS = [30000, 60000, 90000];
@@ -65,6 +74,12 @@ function pushLog(line: string) {
 function setRuntime(patch: Partial<RuntimeState>) {
   Object.assign(runtime, patch);
   if (win && !win.isDestroyed()) win.webContents.send('state', snapshot());
+  updateTrayMenu();
+}
+
+function setUpdate(patch: Partial<UpdateState>) {
+  currentUpdate = { ...currentUpdate, ...patch };
+  if (win && !win.isDestroyed()) win.webContents.send('update', currentUpdate);
   updateTrayMenu();
 }
 
@@ -275,6 +290,10 @@ function updateTrayMenu() {
     { label: '停止隧道', enabled: running || runtime.status === 'starting', click: () => stopFlow() },
     { label: '复制公网地址', enabled: !!runtime.publicUrl, click: () => clipboard.writeText(runtime.publicUrl || '') },
     { type: 'separator' },
+    currentUpdate.status === 'available'
+      ? { label: `有新版本 ${currentUpdate.version} · 点击更新`, click: () => { showWindow(); void installUpdate(); } }
+      : { label: '检查更新', click: () => { void checkForUpdates(); } },
+    { type: 'separator' },
     {
       label: '退出 Tunwell',
       click: () => {
@@ -475,7 +494,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-  ipcMain.handle('state:get', () => ({ config: loadConfig(), runtime: snapshot() }));
+  ipcMain.handle('state:get', () => ({ config: loadConfig(), runtime: snapshot(), update: currentUpdate }));
 
   ipcMain.handle('config:save', (_e, cfg) => {
     const before = loadConfig();
@@ -499,8 +518,13 @@ app.whenReady().then(() => {
 
   ipcMain.handle('shell:open', (_e, url) => shell.openExternal(String(url)));
 
+  ipcMain.handle('update:get', () => currentUpdate);
+  ipcMain.handle('update:check', () => checkForUpdates());
+  ipcMain.handle('update:install', () => installUpdate());
+
   createWindow();
   createTray();
+  initUpdater({ onState: setUpdate, onLog: pushLog });
 
   // 启动时同步一次登录项状态（幂等）
   const cfg = loadConfig();
