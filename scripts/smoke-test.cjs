@@ -4,8 +4,8 @@
  * 用法: npm run smoke
  */
 const http = require('node:http');
-const { startProxy } = require('../electron/proxy');
-const { startTunnel } = require('../electron/tunnel');
+const { startProxy } = require('../dist-electron/proxy');
+const { startTunnel } = require('../dist-electron/tunnel');
 
 const seen = { site: [], api: [] };
 

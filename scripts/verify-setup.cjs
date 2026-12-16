@@ -4,7 +4,7 @@
  * 用法: node scripts/verify-setup.cjs
  */
 const { execFileSync } = require('node:child_process');
-const { resolveBinary, resourceRoot } = require('../electron/tunnel');
+const { resolveBinary, resourceRoot } = require('../dist-electron/tunnel');
 
 const bin = resolveBinary();
 if (!bin) {

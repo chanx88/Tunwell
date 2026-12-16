@@ -1,14 +1,17 @@
 'use strict';
 
-const fs = require('node:fs');
-const path = require('node:path');
-const { spawn, execFileSync } = require('node:child_process');
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn, execFileSync, ChildProcess } from 'node:child_process';
+import type { Protocol } from './types';
+
+type CodedError = Error & { code?: string; cancelled?: boolean };
 
 // Quick Tunnel 地址形如 https://<random>.trycloudflare.com，需排除 api.trycloudflare.com
 const URL_RE = /https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/;
 
 // 记录所有存活的 cloudflared 子进程，防止失败/超时路径残留孤儿进程
-const activeChildren = new Set();
+const activeChildren = new Set<ChildProcess>();
 
 function killAllTunnels() {
   for (const child of activeChildren) {
@@ -68,7 +71,13 @@ function resolveBinary() {
  * @param {{ localUrl: string, protocol?: string, timeoutMs?: number, onLog?: Function, onExit?: Function }} opts
  * @returns {Promise<{ url: string, stop: () => void }>}
  */
-function startTunnel({ localUrl, protocol = 'http2', timeoutMs = 45000, onLog, onExit }) {
+function startTunnel({ localUrl, protocol = 'http2', timeoutMs = 45000, onLog, onExit }: {
+  localUrl: string;
+  protocol?: Protocol;
+  timeoutMs?: number;
+  onLog?: (line: string) => void;
+  onExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
+}): Promise<{ url: string; stop: () => void }> {
   return new Promise((resolve, reject) => {
     const bin = resolveBinary();
     if (!bin) {
@@ -79,7 +88,7 @@ function startTunnel({ localUrl, protocol = 'http2', timeoutMs = 45000, onLog, o
     const args = ['tunnel', '--url', localUrl, '--no-autoupdate'];
     if (protocol) args.push('--protocol', protocol);
 
-    let child;
+    let child: ChildProcess;
     try {
       child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (err) {
@@ -91,10 +100,10 @@ function startTunnel({ localUrl, protocol = 'http2', timeoutMs = 45000, onLog, o
 
     let settled = false;
     let stopped = false;
-    let timer = null;
-    const tail = [];
+    let timer: NodeJS.Timeout | null = null;
+    const tail: string[] = [];
 
-    const handleChunk = (chunk) => {
+    const handleChunk = (chunk: Buffer | string) => {
       for (const raw of String(chunk).split(/\r?\n/)) {
         const line = raw.trimEnd();
         if (!line.trim()) continue;
@@ -105,7 +114,7 @@ function startTunnel({ localUrl, protocol = 'http2', timeoutMs = 45000, onLog, o
           const m = line.match(URL_RE);
           if (m) {
             settled = true;
-            clearTimeout(timer);
+            clearTimeout(timer as NodeJS.Timeout);
             resolve({ url: m[0], stop });
           }
         }
@@ -120,13 +129,13 @@ function startTunnel({ localUrl, protocol = 'http2', timeoutMs = 45000, onLog, o
       } catch {
         /* ignore */
       }
-      const err = new Error(`获取公网地址超时（${Math.round(timeoutMs / 1000)}s）`);
+      const err: CodedError = new Error(`获取公网地址超时（${Math.round(timeoutMs / 1000)}s）`);
       err.code = 'TIMEOUT';
       reject(err);
     }, timeoutMs);
 
-    child.stdout.on('data', handleChunk);
-    child.stderr.on('data', handleChunk);
+    child.stdout?.on('data', handleChunk);
+    child.stderr?.on('data', handleChunk);
 
     child.on('error', (err) => {
       if (settled) return;
@@ -149,7 +158,7 @@ function startTunnel({ localUrl, protocol = 'http2', timeoutMs = 45000, onLog, o
           msg = '向 Cloudflare 申请临时隧道失败，请检查网络后重试';
           code2 = 'TUNNELSTORE';
         }
-        const err = new Error(msg);
+        const err: CodedError = new Error(msg);
         err.code = code2;
         reject(err);
         return;
@@ -177,4 +186,4 @@ function startTunnel({ localUrl, protocol = 'http2', timeoutMs = 45000, onLog, o
   });
 }
 
-module.exports = { startTunnel, resolveBinary, killAllTunnels, resourceRoot };
+export { startTunnel, resolveBinary, killAllTunnels, resourceRoot };

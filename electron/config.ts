@@ -1,10 +1,11 @@
 'use strict';
 
-const fs = require('node:fs');
-const path = require('node:path');
-const { app } = require('electron');
+import fs from 'node:fs';
+import path from 'node:path';
+import { app } from 'electron';
+import type { AppConfig, Route } from './types';
 
-const DEFAULTS = {
+const DEFAULTS: AppConfig = {
   proxyPort: 8080,
   protocol: 'http2',
   theme: 'light',
@@ -17,25 +18,26 @@ function configPath() {
   return path.join(app.getPath('userData'), 'config.json');
 }
 
-function normalizePath(p) {
+function normalizePath(p: unknown) {
   let out = String(p || '').trim();
   if (!out.startsWith('/')) out = '/' + out;
   if (out.length > 1) out = out.replace(/\/+$/, '');
   return out || '/';
 }
 
-function normalizeTarget(t) {
+function normalizeTarget(t: unknown) {
   let out = String(t || '').trim();
   if (!/^https?:\/\//i.test(out)) out = 'http://' + out;
   return out.replace(/\/+$/, '');
 }
 
-function sanitize(cfg) {
+function sanitize(input: Partial<AppConfig> | null | undefined): AppConfig {
+  const cfg = input ?? {};
   const rawPort = Number(cfg.proxyPort);
   const proxyPort = Number.isInteger(rawPort) && rawPort >= 1024 && rawPort <= 65535 ? rawPort : DEFAULTS.proxyPort;
-  const routes = Array.isArray(cfg.routes)
+  const routes: Route[] = Array.isArray(cfg.routes)
     ? cfg.routes
-        .filter((r) => r && typeof r.path === 'string' && typeof r.target === 'string' && r.target.trim())
+        .filter((r): r is Route => !!r && typeof r.path === 'string' && typeof r.target === 'string' && !!r.target.trim())
         .map((r) => ({
           path: normalizePath(r.path),
           target: normalizeTarget(r.target),
@@ -80,21 +82,21 @@ function migrateLegacyConfig() {
   }
 }
 
-function loadConfig() {
+function loadConfig(): AppConfig {
   migrateLegacyConfig();
   try {
-    const raw = JSON.parse(fs.readFileSync(configPath(), 'utf8'));
+    const raw = JSON.parse(fs.readFileSync(configPath(), 'utf8')) as Partial<AppConfig>;
     return sanitize({ ...DEFAULTS, ...raw });
   } catch {
     return defaultConfig();
   }
 }
 
-function saveConfig(cfg) {
+function saveConfig(cfg: Partial<AppConfig> | null | undefined): AppConfig {
   const clean = sanitize(cfg);
   fs.mkdirSync(path.dirname(configPath()), { recursive: true });
   fs.writeFileSync(configPath(), JSON.stringify(clean, null, 2));
   return clean;
 }
 
-module.exports = { loadConfig, saveConfig, defaultConfig, sanitize, configPath };
+export { loadConfig, saveConfig, defaultConfig, sanitize, configPath };

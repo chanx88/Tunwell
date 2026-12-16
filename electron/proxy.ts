@@ -1,11 +1,12 @@
 'use strict';
 
-const http = require('node:http');
-const httpProxy = require('http-proxy');
+import http from 'node:http';
+import httpProxy from 'http-proxy';
+import type { Route } from './types';
 
 const MAX_PORT_ATTEMPTS = 20;
 
-function splitUrl(url) {
+function splitUrl(url: string) {
   const i = url.indexOf('?');
   if (i === -1) return [url, ''];
   return [url.slice(0, i), url.slice(i)];
@@ -15,7 +16,7 @@ function splitUrl(url) {
  * 按最长前缀匹配路由。
  * 返回 { route, prefix }，prefix 为命中时被消耗掉的路由前缀（'/' 路由为空串）。
  */
-function matchRoute(url, routes) {
+function matchRoute(url: string, routes: Route[]): { route: Route; prefix: string; pathname: string; search: string } | null {
   const [pathname, search] = splitUrl(url);
   for (const route of routes) {
     if (route.path === '/') return { route, prefix: '', pathname, search };
@@ -27,15 +28,15 @@ function matchRoute(url, routes) {
   return null;
 }
 
-function rewriteUrl(req, match) {
+function rewriteUrl(req: http.IncomingMessage, match: NonNullable<ReturnType<typeof matchRoute>>) {
   if (!match.route.stripPrefix || !match.prefix) return;
   const rest = match.pathname.slice(match.prefix.length) || '/';
   req.url = rest + match.search;
 }
 
-function listenWithRetry(server, port, attemptsLeft) {
+function listenWithRetry(server: http.Server, port: number, attemptsLeft: number): Promise<number> {
   return new Promise((resolve, reject) => {
-    const onError = (err) => {
+    const onError = (err: NodeJS.ErrnoException) => {
       if (err.code === 'EADDRINUSE' && attemptsLeft > 0) {
         resolve(listenWithRetry(server, port + 1, attemptsLeft - 1));
       } else {
@@ -55,7 +56,7 @@ function listenWithRetry(server, port, attemptsLeft) {
  * @param {{ port: number, routes: Array<{path:string,target:string,stripPrefix:boolean}>, onLog?: (msg: string) => void }} opts
  * @returns {Promise<{ port: number, close: () => void }>}
  */
-async function startProxy({ port, routes, onLog }) {
+async function startProxy({ port, routes, onLog }: { port: number; routes: Route[]; onLog?: (msg: string) => void }): Promise<{ port: number; close: () => void }> {
   const sorted = [...routes]
     .filter((r) => r.path && r.target)
     .sort((a, b) => b.path.length - a.path.length);
@@ -70,7 +71,7 @@ async function startProxy({ port, routes, onLog }) {
     timeout: 0,
   });
 
-  proxy.on('error', (err, req, res) => {
+  proxy.on('error', (err: NodeJS.ErrnoException, req: any, res: any) => {
     onLog?.(`[proxy] ${req?.url || ''} -> ${err.code || err.message}`);
     if (res && typeof res.writeHead === 'function' && !res.headersSent) {
       res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -102,7 +103,7 @@ async function startProxy({ port, routes, onLog }) {
     proxy.ws(req, socket, head, { target: match.route.target });
   });
 
-  server.on('clientError', (err, socket) => {
+  server.on('clientError', (err: Error, socket: import('node:net').Socket) => {
     if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
   });
 
@@ -126,4 +127,4 @@ async function startProxy({ port, routes, onLog }) {
   return { port: actualPort, close };
 }
 
-module.exports = { startProxy, matchRoute };
+export { startProxy, matchRoute };

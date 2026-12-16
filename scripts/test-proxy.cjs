@@ -4,7 +4,7 @@
  * 用法: npm test
  */
 const http = require('node:http');
-const { startProxy, matchRoute } = require('../electron/proxy');
+const { startProxy, matchRoute } = require('../dist-electron/proxy');
 
 let failed = 0;
 function check(cond, msg) {

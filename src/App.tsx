@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import type { AppConfig, RuntimeState, Route, Protocol } from '../electron/types';
 
-const EMPTY_RUNTIME = { status: 'stopped', publicUrl: null, proxyPort: null, error: null, logs: [] };
+const EMPTY_RUNTIME: RuntimeState = { status: 'stopped', publicUrl: null, proxyPort: null, error: null, logs: [] };
 
 const STATUS_TEXT = {
   stopped: '未启动',
@@ -10,7 +11,7 @@ const STATUS_TEXT = {
   error: '出错',
 };
 
-function uniquePath(routes, base = '/api') {
+function uniquePath(routes: Route[], base = '/api') {
   const used = new Set(routes.map((r) => r.path));
   if (!used.has(base)) return base;
   let i = 2;
@@ -19,10 +20,10 @@ function uniquePath(routes, base = '/api') {
 }
 
 export default function App() {
-  const [config, setConfig] = useState(null);
-  const [runtime, setRuntime] = useState(EMPTY_RUNTIME);
+  const [config, setConfig] = useState<AppConfig | null>(null);
+  const [runtime, setRuntime] = useState<RuntimeState>(EMPTY_RUNTIME);
   const [copied, setCopied] = useState(false);
-  const logRef = useRef(null);
+  const logRef = useRef<HTMLPreElement>(null);
   const skipSave = useRef(true);
 
   useEffect(() => {
@@ -30,11 +31,11 @@ export default function App() {
     window.api.getState().then(({ config: cfg, runtime: rt }) => {
       if (!alive) return;
       setConfig(cfg);
-      setRuntime((prev) => ({ ...prev, ...rt }));
+      setRuntime((prev) => ({ ...prev!, ...rt }));
       skipSave.current = true;
     });
-    const offState = window.api.onState((s) => setRuntime((prev) => ({ ...prev, ...s })));
-    const offLog = window.api.onLog((logs) => setRuntime((prev) => ({ ...prev, logs })));
+    const offState = window.api.onState((s) => setRuntime((prev) => ({ ...prev!, ...s })));
+    const offLog = window.api.onLog((logs) => setRuntime((prev) => ({ ...prev!, logs })));
     return () => {
       alive = false;
       offState();
@@ -73,32 +74,32 @@ export default function App() {
   const busy = status === 'starting' || status === 'stopping';
   const dark = config.theme === 'dark';
 
-  const updateRoute = (index, patch) => {
+  const updateRoute = (index: number, patch: Partial<Route>) => {
     setConfig((prev) => ({
-      ...prev,
-      routes: prev.routes.map((r, i) => (i === index ? { ...r, ...patch } : r)),
+      ...prev!,
+      routes: prev!.routes.map((r, i) => (i === index ? { ...r, ...patch } : r)),
     }));
   };
 
   const addRoute = () => {
     setConfig((prev) => ({
-      ...prev,
-      routes: [...prev.routes, { path: uniquePath(prev.routes), target: 'http://127.0.0.1:3000', stripPrefix: false }],
+      ...prev!,
+      routes: [...prev!.routes, { path: uniquePath(prev!.routes), target: 'http://127.0.0.1:3000', stripPrefix: false }],
     }));
   };
 
-  const removeRoute = (index) => {
-    setConfig((prev) => ({ ...prev, routes: prev.routes.filter((_, i) => i !== index) }));
+  const removeRoute = (index: number) => {
+    setConfig((prev) => ({ ...prev!, routes: prev!.routes.filter((_, i) => i !== index) }));
   };
 
   const handleStart = async () => {
     const snap = await window.api.start(config);
-    setRuntime((prev) => ({ ...prev, ...snap }));
+    setRuntime((prev) => ({ ...prev!, ...snap }));
   };
 
   const handleStop = async () => {
     const snap = await window.api.stop();
-    setRuntime((prev) => ({ ...prev, ...snap }));
+    setRuntime((prev) => ({ ...prev!, ...snap }));
   };
 
   const handleCopy = async () => {
@@ -119,7 +120,7 @@ export default function App() {
           <button
             className="btn btn-theme"
             title={dark ? '切换到浅色主题' : '切换到深色主题'}
-            onClick={() => setConfig((prev) => ({ ...prev, theme: dark ? 'light' : 'dark' }))}
+            onClick={() => setConfig((prev) => ({ ...prev!, theme: dark ? 'light' : 'dark' }))}
           >
             {dark ? '☀ 浅色' : '☾ 深色'}
           </button>
@@ -204,7 +205,7 @@ export default function App() {
               max="65535"
               value={config.proxyPort}
               disabled={locked}
-              onChange={(e) => setConfig((prev) => ({ ...prev, proxyPort: Number(e.target.value) || 8080 }))}
+              onChange={(e) => setConfig((prev) => ({ ...prev!, proxyPort: Number(e.target.value) || 8080 }))}
             />
             <span className="hint-inline">被占用会自动顺延</span>
           </div>
@@ -214,7 +215,7 @@ export default function App() {
               className="input"
               value={config.protocol}
               disabled={locked}
-              onChange={(e) => setConfig((prev) => ({ ...prev, protocol: e.target.value }))}
+              onChange={(e) => setConfig((prev) => ({ ...prev!, protocol: e.target.value as Protocol }))}
             >
               <option value="http2">http2（推荐，兼容性更好）</option>
               <option value="quic">quic（UDP，可能被网络拦截）</option>
@@ -277,7 +278,7 @@ export default function App() {
               <input
                 type="checkbox"
                 checked={!!config.autoStart}
-                onChange={(e) => setConfig((prev) => ({ ...prev, autoStart: e.target.checked }))}
+                onChange={(e) => setConfig((prev) => ({ ...prev!, autoStart: e.target.checked }))}
               />
               <span className="switch-track">
                 <span className="switch-knob" />
@@ -294,7 +295,7 @@ export default function App() {
               <input
                 type="checkbox"
                 checked={config.preventSleep !== false}
-                onChange={(e) => setConfig((prev) => ({ ...prev, preventSleep: e.target.checked }))}
+                onChange={(e) => setConfig((prev) => ({ ...prev!, preventSleep: e.target.checked }))}
               />
               <span className="switch-track">
                 <span className="switch-knob" />

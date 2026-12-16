@@ -1,9 +1,9 @@
 'use strict';
 
-const fs = require('node:fs');
-const path = require('node:path');
-const { spawn } = require('node:child_process');
-const {
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn, ChildProcess } from 'node:child_process';
+import {
   app,
   BrowserWindow,
   ipcMain,
@@ -14,29 +14,33 @@ const {
   Menu,
   nativeImage,
   powerSaveBlocker,
-} = require('electron');
+} from 'electron';
 
-const { loadConfig, saveConfig } = require('./config');
-const { startProxy } = require('./proxy');
-const { startTunnel, killAllTunnels, resourceRoot } = require('./tunnel');
+import { loadConfig, saveConfig } from './config';
+import { startProxy } from './proxy';
+import { startTunnel, killAllTunnels, resourceRoot } from './tunnel';
+import type { AppConfig, RuntimeState } from './types';
+import type { BrowserWindowConstructorOptions } from 'electron';
+
+type CodedError = Error & { code?: string; cancelled?: boolean };
 
 const isMac = process.platform === 'darwin';
 const isWin = process.platform === 'win32';
 const isLinux = process.platform === 'linux';
 
-let win = null;
-let tray = null;
-let proxyHandle = null;
-let tunnelHandle = null;
-let caffeinateProc = null;
-let powerBlockerId = null;
+let win: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let proxyHandle: { port: number; close: () => void } | null = null;
+let tunnelHandle: { url: string; stop: () => void } | null = null;
+let caffeinateProc: ChildProcess | null = null;
+let powerBlockerId: number | null = null;
 let isQuitting = false;
-let retryWait = null; // 限流自动重试的等待句柄 { timer, cancel }
+let retryWait: { cancel: () => void } | null = null; // 限流自动重试的等待句柄
 
 // Cloudflare Quick Tunnel 429 限流后的自动重试等待（毫秒）
 const RATE_LIMIT_RETRY_DELAYS = [30000, 60000, 90000];
 
-const runtime = {
+const runtime: RuntimeState = {
   status: 'stopped', // stopped | starting | running | stopping | error
   publicUrl: null,
   proxyPort: null,
@@ -52,19 +56,19 @@ const STATUS_TEXT = {
   error: '出错',
 };
 
-function pushLog(line) {
+function pushLog(line: string) {
   runtime.logs.push(line);
   if (runtime.logs.length > 200) runtime.logs = runtime.logs.slice(-200);
   if (win && !win.isDestroyed()) win.webContents.send('log', runtime.logs);
 }
 
-function setRuntime(patch) {
+function setRuntime(patch: Partial<RuntimeState>) {
   Object.assign(runtime, patch);
   if (win && !win.isDestroyed()) win.webContents.send('state', snapshot());
   updateTrayMenu();
 }
 
-function snapshot() {
+function snapshot(): RuntimeState {
   return {
     status: runtime.status,
     publicUrl: runtime.publicUrl,
@@ -74,7 +78,7 @@ function snapshot() {
   };
 }
 
-function validateConfig(cfg) {
+function validateConfig(cfg: AppConfig | null | undefined): string | null {
   if (!cfg || !Array.isArray(cfg.routes) || cfg.routes.length === 0) {
     return '请至少配置一条路由（路径 → 内网服务地址）';
   }
@@ -89,7 +93,7 @@ function validateConfig(cfg) {
   return null;
 }
 
-function notify(title, body) {
+function notify(title: string, body: string) {
   try {
     if (Notification.isSupported()) new Notification({ title, body }).show();
   } catch {
@@ -163,7 +167,7 @@ function legacyLinuxAutostartPath() {
 }
 
 function linuxAutostartContent() {
-  const quote = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
+  const quote = (s: string) => `"${String(s).replace(/"/g, '\\"')}"`;
   const exec = app.isPackaged ? quote(process.execPath) : `${quote(process.execPath)} ${quote(app.getAppPath())}`;
   return [
     '[Desktop Entry]',
@@ -177,7 +181,7 @@ function linuxAutostartContent() {
   ].join('\n');
 }
 
-function applyAutoStart(enabled) {
+function applyAutoStart(enabled: boolean) {
   const on = !!enabled;
   try {
     let actual = false;
@@ -284,7 +288,7 @@ function updateTrayMenu() {
 
 /* ---------------- 限流自动重试 ---------------- */
 
-function sleepRetry(ms) {
+function sleepRetry(ms: number): Promise<boolean> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       retryWait = null;
@@ -321,7 +325,7 @@ function cleanup() {
   }
 }
 
-async function startFlow(rawConfig) {
+async function startFlow(rawConfig: AppConfig): Promise<RuntimeState> {
   if (runtime.status === 'running' || runtime.status === 'starting') {
     return snapshot();
   }
@@ -369,8 +373,9 @@ async function startFlow(rawConfig) {
         });
         break;
       } catch (err) {
+        const e = err as CodedError;
         // 仅对 Cloudflare 429 限流做自动退避重试；用户中途停止则直接取消
-        if (err.code === 'RATE_LIMITED' && retries < RATE_LIMIT_RETRY_DELAYS.length && runtime.status === 'starting') {
+        if (e.code === 'RATE_LIMITED' && retries < RATE_LIMIT_RETRY_DELAYS.length && String(runtime.status) === 'starting') {
           const delay = RATE_LIMIT_RETRY_DELAYS[retries];
           retries += 1;
           const secs = Math.round(delay / 1000);
@@ -378,8 +383,8 @@ async function startFlow(rawConfig) {
           pushLog(`[tunnel] ${note}`);
           setRuntime({ error: note });
           const keepGoing = await sleepRetry(delay);
-          if (!keepGoing || runtime.status !== 'starting') {
-            const cancelled = new Error('已取消启动');
+          if (!keepGoing || String(runtime.status) !== 'starting') {
+            const cancelled: CodedError = new Error('已取消启动');
             cancelled.cancelled = true;
             throw cancelled;
           }
@@ -387,8 +392,8 @@ async function startFlow(rawConfig) {
           pushLog(`[tunnel] 第 ${retries} 次重试申请临时隧道…`);
           continue;
         }
-        if (err.code === 'RATE_LIMITED' && retries >= RATE_LIMIT_RETRY_DELAYS.length) {
-          const exhausted = new Error(
+        if (e.code === 'RATE_LIMITED' && retries >= RATE_LIMIT_RETRY_DELAYS.length) {
+          const exhausted: CodedError = new Error(
             'Cloudflare 临时限流（HTTP 429），已自动重试 3 次仍未恢复。请等待 1~2 分钟后手动重试；若持续出现，请检查是否开启了 VPN/代理/加速器（Cloudflare 按公网出口 IP 限流），或更换网络后再试'
           );
           exhausted.code = 'RATE_LIMITED';
@@ -404,7 +409,7 @@ async function startFlow(rawConfig) {
     pushLog(`[tunnel] 公网地址: ${tunnel.url}`);
     notify('Tunwell 已启动', tunnel.url);
   } catch (err) {
-    if (err && err.cancelled) return snapshot();
+    if (err && (err as CodedError).cancelled) return snapshot();
     pushLog(`[error] ${err.message}`);
     cleanup();
     setRuntime({ status: 'error', error: err.message, publicUrl: null, proxyPort: null });
@@ -422,7 +427,7 @@ function stopFlow() {
 }
 
 function createWindow() {
-  const windowOptions = {
+  const windowOptions: BrowserWindowConstructorOptions = {
     width: 960,
     height: 800,
     minWidth: 820,
@@ -450,21 +455,21 @@ function createWindow() {
 
   const devUrl = process.env.VITE_DEV_SERVER_URL || 'http://127.0.0.1:5273';
   if (!app.isPackaged) {
-    win.loadURL(devUrl).catch(() => win.loadFile(path.join(__dirname, '..', 'dist', 'index.html')));
+    win!.loadURL(devUrl).catch(() => win!.loadFile(path.join(__dirname, '..', 'dist', 'index.html')));
   } else {
-    win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+    win!.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   }
 
   // 关闭窗口时隐藏到托盘，隧道继续运行；从托盘菜单"退出"才真正退出
   // 没有托盘（如缺少托盘支持的 Linux 桌面）时关闭即退出，避免应用"消失"无法找回
-  win.on('close', (e) => {
+  win!.on('close', (e) => {
     if (!isQuitting && tray) {
       e.preventDefault();
-      win.hide();
+      win!.hide();
     }
   });
 
-  win.on('closed', () => {
+  win!.on('closed', () => {
     win = null;
   });
 }

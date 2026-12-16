@@ -9,13 +9,18 @@
     "name": "Tunwell",
     "email": "20180003+dcc123456@users.noreply.github.com"
   },
-  "main": "electron/main.js",
+  "main": "dist-electron/main.js",
   "scripts": {
     "setup": "node scripts/fetch-cloudflared.mjs",
     "icons": "node scripts/gen-tray-icon.cjs",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.electron.json",
+    "predev": "npm run build:electron",
     "dev": "concurrently -k -n vite,electron -c cyan,green \"vite\" \"wait-on tcp:127.0.0.1:5273 && node scripts/start-electron.cjs\"",
+    "prestart": "npm run build:electron",
     "start": "node scripts/start-electron.cjs",
-    "build": "vite build",
+    "build": "npm run build:electron && vite build",
+    "pretest": "npm run build:electron",
     "test": "node scripts/test-proxy.cjs",
     "smoke": "node scripts/smoke-test.cjs",
     "demo": "node scripts/demo-services.cjs",
@@ -31,10 +36,15 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@types/http-proxy": "^1.17.17",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.2",
     "electron": "^33.0.0",
     "electron-builder": "^26.18.0",
+    "typescript": "^7.0.2",
     "vite": "^6.0.0",
     "wait-on": "^8.0.1"
   },
@@ -46,7 +56,7 @@
     },
     "files": [
       "dist/**/*",
-      "electron/**/*",
+      "dist-electron/**/*",
       "package.json"
     ],
     "extraResources": [
