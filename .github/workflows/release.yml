@@ -14,12 +14,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          # macOS arm64 runner（macos-latest）容量紧张，常排队超时被取消。
+          # 改用 Intel runner 交叉编译 arm64 包：产物仍是 arm64（Apple Silicon 原生），
+          # cloudflared 也显式下载 darwin-arm64 版本。
+          - os: macos-15-intel
             target: mac
+            electron_arch: '--arm64'
+            setup_platform: 'darwin'
+            setup_arch: 'arm64'
           - os: ubuntu-latest
             target: linux
+            electron_arch: ''
+            setup_platform: ''
+            setup_arch: ''
           - os: windows-latest
             target: win
+            electron_arch: ''
+            setup_platform: ''
+            setup_arch: ''
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -36,7 +48,13 @@ jobs:
         run: npm run icons
 
       - name: Fetch cloudflared for this platform
-        run: npm run setup
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.setup_platform }}" ]; then
+            npm run setup -- --platform=${{ matrix.setup_platform }} --arch=${{ matrix.setup_arch }}
+          else
+            npm run setup
+          fi
 
       - name: Build frontend
         run: npm run build
@@ -45,7 +63,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          npx electron-builder --${{ matrix.target }} --publish always 2>&1 | tee build.log
+          npx electron-builder --${{ matrix.target }} ${{ matrix.electron_arch }} --publish always 2>&1 | tee build.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
             # 把失败日志尾部写成 annotation，便于匿名通过 API 查看失败原因
