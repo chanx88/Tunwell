@@ -161,17 +161,25 @@ async function fetchOne(platform, arch, release) {
     return { ok: false };
   }
 
-  const asset = (release.assets || []).find((a) => a.name === target.asset);
-  if (!asset) {
-    printManualHelp(platform, arch, `[${key}] Release ${release.tag_name} 中未找到 ${target.asset}`);
-    return { ok: false };
+  // release 为 null 时（API 限流/不可用）退化为 latest/download 直链
+  let assetUrl;
+  let tagName = release?.tag_name || null;
+  if (release) {
+    const asset = (release.assets || []).find((a) => a.name === target.asset);
+    if (!asset) {
+      printManualHelp(platform, arch, `[${key}] Release ${release.tag_name} 中未找到 ${target.asset}`);
+      return { ok: false };
+    }
+    assetUrl = asset.browser_download_url;
+    log(`[${key}] 最新版本 ${release.tag_name}，开始下载 ${target.asset} (${(asset.size / 1024 / 1024).toFixed(1)} MB) ...`);
+  } else {
+    assetUrl = `https://github.com/cloudflare/cloudflared/releases/latest/download/${target.asset}`;
+    log(`[${key}] 使用直链下载 ${target.asset} ...`);
   }
-
-  log(`[${key}] 最新版本 ${release.tag_name}，开始下载 ${target.asset} (${(asset.size / 1024 / 1024).toFixed(1)} MB) ...`);
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloudflared-'));
   try {
-    const buf = await downloadWithFallback(asset.browser_download_url);
+    const buf = await downloadWithFallback(assetUrl);
     fs.mkdirSync(dir, { recursive: true });
 
     if (target.archive) {
@@ -188,7 +196,12 @@ async function fetchOne(platform, arch, release) {
 
     const version = verifyBinary(dest, platform);
     if (!version) throw new Error('二进制校验失败');
-    fs.writeFileSync(versionFile, `${release.tag_name}\n`);
+    if (!tagName) {
+      // 从 "cloudflared version 2026.12.0 (built ...)" 里提取版本号
+      const m = version.match(/version\s+([0-9][^\s(]*)/i);
+      if (m) tagName = m[1];
+    }
+    fs.writeFileSync(versionFile, `${tagName || 'unknown'}\n`);
     log(`[${key}] 安装成功: ${version}`);
     log(`[${key}] 路径: ${dest}`);
     return { ok: true };
@@ -226,10 +239,9 @@ async function main() {
       release = await res.json();
       log(`最新版本: ${release.tag_name}`);
     } catch (err) {
-      const first = wanted[0];
-      printManualHelp(first.platform, first.arch, `获取版本信息失败: ${err.message}`);
-      process.exitCode = 1;
-      return;
+      // 匿名 API 有 60 次/小时限制（CI 共享 IP 常被限流），失败时改用 latest/download 直链
+      log(`获取版本信息失败（${err.message}），改用 releases/latest/download 直链`);
+      release = null;
     }
   }
 
