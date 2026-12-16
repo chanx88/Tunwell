@@ -4,7 +4,11 @@
   "version": "0.0.1",
   "private": true,
   "description": "跨平台（macOS / Windows / Linux）家庭公网服务器：配置内网服务地址，一键返回公网访问地址",
-  "author": "Tunwell",
+  "homepage": "https://github.com/dcc123456/Tunwell",
+  "author": {
+    "name": "Tunwell",
+    "email": "20180003+dcc123456@users.noreply.github.com"
+  },
   "main": "electron/main.js",
   "scripts": {
     "setup": "node scripts/fetch-cloudflared.mjs",

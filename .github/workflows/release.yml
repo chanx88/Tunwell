@@ -42,7 +42,17 @@ jobs:
         run: npm run build
 
       - name: Build and publish installers
-        run: npx electron-builder --${{ matrix.target }} --publish always
+        shell: bash
+        run: |
+          set +e
+          npx electron-builder --${{ matrix.target }} --publish always 2>&1 | tee build.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            # 把失败日志尾部写成 annotation，便于匿名通过 API 查看失败原因
+            msg=$(tail -n 25 build.log | tr '\n' ' ' | sed 's/%/%25/g')
+            echo "::error title=electron-builder failed::$msg"
+          fi
+          exit $status
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
