@@ -1,7 +1,7 @@
 {
   "name": "tunwell",
   "productName": "Tunwell",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "private": true,
   "description": "跨平台（macOS / Windows / Linux）家庭公网服务器：配置内网服务地址，一键返回公网访问地址",
   "author": "Tunwell",
@@ -93,7 +93,8 @@
       {
         "provider": "github",
         "owner": "dcc123456",
-        "repo": "Tunwell"
+        "repo": "Tunwell",
+        "releaseType": "release"
       }
     ]
   }
