@@ -101,6 +101,11 @@ function validateConfig(cfg: AppConfig | null | undefined): string | null {
   if (!cfg || !Array.isArray(cfg.routes) || cfg.routes.length === 0) {
     return '请至少配置一条路由（路径 → 内网服务地址）';
   }
+  // 禁用的路由不参与校验与转发
+  const activeRoutes = cfg.routes.filter((r) => r.enabled !== false);
+  if (activeRoutes.length === 0) {
+    return '所有路由都被禁用了，请至少启用一条路由';
+  }
   if (cfg.tunnelMode === 'named') {
     if (!cfg.hostname || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(cfg.hostname)) {
       return '固定域名隧道需要填写有效的域名（例如 tunwell.example.com）';
@@ -109,7 +114,7 @@ function validateConfig(cfg: AppConfig | null | undefined): string | null {
       return '固定域名隧道需要先在设置中保存 Cloudflare Tunnel Token';
     }
   }
-  for (const r of cfg.routes) {
+  for (const r of activeRoutes) {
     if (r.type === 'static') {
       try {
         if (!fs.statSync(r.dir).isDirectory()) return `静态目录无效: ${r.dir}`;

@@ -49,9 +49,9 @@ function sanitize(input: Partial<AppConfig> | null | undefined): AppConfig {
   const routes: Route[] = Array.isArray(cfg.routes)
     ? cfg.routes
         .filter((r): r is Route => {
-          if (!r || typeof r.path !== 'string') return false;
-          const type = r.type === 'static' ? 'static' : 'proxy';
-          return type === 'static' ? !!String(r.dir || '').trim() : !!String(r.target || '').trim();
+          // 仅以路径前缀作为路由标识：允许 target/dir 暂空，避免手动编辑清空时路由被自动保存删掉；
+          // 空 target/dir 的路由会在启动时由 validateConfig 拦截，运行时由 proxy 跳过。
+          return !!r && typeof r.path === 'string' && !!r.path.trim();
         })
         .map((r) => {
           const type = r.type === 'static' ? 'static' : 'proxy';
@@ -61,6 +61,7 @@ function sanitize(input: Partial<AppConfig> | null | undefined): AppConfig {
             dir: type === 'static' ? path.resolve(String(r.dir).trim()) : '',
             type,
             stripPrefix: !!r.stripPrefix,
+            enabled: r.enabled !== false,
           };
         })
     : [];

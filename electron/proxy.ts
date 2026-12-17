@@ -101,7 +101,7 @@ function listenWithRetry(server: http.Server, port: number, attemptsLeft: number
  */
 async function startProxy({ port, routes, onLog }: { port: number; routes: Route[]; onLog?: (msg: string) => void }): Promise<{ port: number; close: () => void }> {
   const sorted = [...routes]
-    .filter((r) => r.path && (r.type === 'static' ? !!r.dir : !!r.target))
+    .filter((r) => r.enabled !== false && r.path && (r.type === 'static' ? !!r.dir : !!r.target))
     .sort((a, b) => b.path.length - a.path.length);
 
   // 每条静态路由预创建一个 sirv handler（含 SPA fallback 与 etag）

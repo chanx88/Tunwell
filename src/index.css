@@ -254,9 +254,18 @@ body {
 
 .route {
   display: grid;
-  grid-template-columns: 92px 130px 1fr 72px 32px;
+  grid-template-columns: 44px 92px 130px 1fr 72px 32px;
   gap: 8px;
   align-items: center;
+}
+
+.route-disabled .input,
+.route-disabled .dir-picker {
+  opacity: 0.5;
+}
+
+.route-disabled .route-path {
+  text-decoration: line-through;
 }
 
 .dir-picker {

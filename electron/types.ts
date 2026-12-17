@@ -8,6 +8,8 @@ export interface Route {
   dir: string;
   type: RouteType;
   stripPrefix: boolean;
+  /** 是否启用；缺省视为启用。禁用的路由保留配置但不参与转发 */
+  enabled?: boolean;
 }
 
 export type Protocol = 'http2' | 'quic';

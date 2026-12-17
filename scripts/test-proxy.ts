@@ -20,12 +20,12 @@ function check(cond: unknown, msg: string) {
   }
 }
 
-function route(pathname: string, target: string, stripPrefix = false): Route {
-  return { path: pathname, target, dir: '', type: 'proxy', stripPrefix };
+function route(pathname: string, target: string, stripPrefix = false, enabled = true): Route {
+  return { path: pathname, target, dir: '', type: 'proxy', stripPrefix, enabled };
 }
 
-function staticRoute(pathname: string, dir: string): Route {
-  return { path: pathname, target: '', dir, type: 'static', stripPrefix: false };
+function staticRoute(pathname: string, dir: string, enabled = true): Route {
+  return { path: pathname, target: '', dir, type: 'static', stripPrefix: false, enabled };
 }
 
 function upstream(port: number, name: string) {
@@ -105,6 +105,8 @@ function getRaw(port: number, rawPath: string, headers?: http.OutgoingHttpHeader
       route('/strip', 'http://127.0.0.1:15181', true),
       staticRoute('/site', staticDir),
       staticRoute('/static-root', staticDir),
+      route('/disabled', 'http://127.0.0.1:13081', false, false),
+      staticRoute('/disabled-site', staticDir, false),
     ],
   });
 
@@ -126,6 +128,13 @@ function getRaw(port: number, rawPath: string, headers?: http.OutgoingHttpHeader
     r = await get(`${base}/strip/a/b?k=v`);
     j = JSON.parse(r.body);
     check(j.service === 'site' && j.url === '/a/b?k=v', 'stripPrefix 剥离前缀并保留 query');
+
+    console.log('禁用路由:');
+    r = await get(`${base}/disabled/ping`);
+    j = JSON.parse(r.body);
+    check(j.service === 'site' && j.url === '/disabled/ping', '禁用的 proxy 路由不参与匹配，回落到 /');
+    r = await get(`${base}/disabled-site/index.html`);
+    check(r.status === 200 && JSON.parse(r.body).service === 'site', '禁用的 static 路由不参与匹配，回落到 /');
 
     console.log('静态目录:');
     r = await get(`${base}/site/index.html`);

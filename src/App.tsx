@@ -153,7 +153,7 @@ export default function App() {
       ...prev!,
       routes: [
         ...prev!.routes,
-        { path: uniquePath(prev!.routes), target: 'http://127.0.0.1:3000', dir: '', type: 'proxy', stripPrefix: false },
+        { path: uniquePath(prev!.routes), target: 'http://127.0.0.1:3000', dir: '', type: 'proxy', stripPrefix: false, enabled: true },
       ],
     }));
   };
@@ -311,6 +311,7 @@ export default function App() {
 
           <div className="routes">
             <div className="route route-head">
+              <span className="center">启用</span>
               <span>类型</span>
               <span>路径前缀</span>
               <span>目标地址 / 静态目录</span>
@@ -324,8 +325,17 @@ export default function App() {
 
             {config.routes.map((route, index) => {
               const isStatic = route.type === 'static';
+              const disabled = route.enabled === false;
               return (
-              <div className="route" key={index}>
+              <div className={`route${disabled ? ' route-disabled' : ''}`} key={index}>
+                <label className="center checkbox" title={disabled ? '已禁用：点击启用' : '已启用：点击禁用'}>
+                  <input
+                    type="checkbox"
+                    checked={!disabled}
+                    disabled={locked}
+                    onChange={(e) => updateRoute(index, { enabled: e.target.checked })}
+                  />
+                </label>
                 <select
                   className="input"
                   value={route.type || 'proxy'}
@@ -337,7 +347,7 @@ export default function App() {
                   <option value="static">静态目录</option>
                 </select>
                 <input
-                  className="input mono"
+                  className="input mono route-path"
                   value={route.path}
                   placeholder="/"
                   disabled={locked}
@@ -348,10 +358,10 @@ export default function App() {
                     <input
                       className="input mono"
                       value={route.dir || ''}
-                      placeholder="点击右侧选择文件夹"
-                      readOnly
+                      placeholder="粘贴目录路径，或点击右侧选择"
                       disabled={locked}
                       title={route.dir || ''}
+                      onChange={(e) => updateRoute(index, { dir: e.target.value })}
                     />
                     <button className="btn" disabled={locked} onClick={() => void handleChooseDir(index)}>
                       选择
@@ -370,7 +380,7 @@ export default function App() {
                   <input
                     type="checkbox"
                     checked={!!route.stripPrefix}
-                    disabled={locked || isStatic}
+                    disabled={locked || isStatic || disabled}
                     onChange={(e) => updateRoute(index, { stripPrefix: e.target.checked })}
                   />
                 </label>
@@ -383,10 +393,10 @@ export default function App() {
           </div>
 
           <p className="hint">
-            按最长前缀匹配，例如 <code>/api</code> 优先于 <code>/</code>。
+            按最长前缀匹配，例如 <code>/api</code> 优先于 <code>/</code>；取消勾选「启用」可临时停用某条路由而不删除配置。
             <strong>反向代理</strong>：转发到本机服务，Host 会改写为目标地址（原始 Host 保留在 <code>X-Forwarded-Host</code>），因此 Vite 等开发服务器不会拦截{' '}
             <code>*.trycloudflare.com</code>。<br />
-            <strong>静态目录</strong>：选一个本地文件夹（例如前端 <code>dist</code>），外网即可直接访问其中文件，支持 SPA 的{' '}
+            <strong>静态目录</strong>：可直接粘贴本地文件夹绝对路径（例如前端 <code>dist</code>），也可点「选择」；外网即可访问其中文件，支持 SPA 的{' '}
             <code>index.html</code> 回退，路径前缀会自动剥离（访问 <code>/dist/a.png</code> 对应目录内的 <code>a.png</code>）。
           </p>
         </section>
