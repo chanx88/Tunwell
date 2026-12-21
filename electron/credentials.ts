@@ -18,6 +18,7 @@ import type { TokenStatus } from './types';
 const PREFIX_ENCRYPTED = 'enc:';
 const TOKEN_FILE = 'tunnel-token.dat';
 const FEISHU_WEBHOOK_FILE = 'feishu-webhook.dat';
+const WECHAT_PUSH_FILE = 'wechat-push.dat';
 
 function tokenPath(): string {
   return path.join(app.getPath('userData'), TOKEN_FILE);
@@ -123,4 +124,5 @@ export {
   clearSecret,
   encryptionAvailable,
   FEISHU_WEBHOOK_FILE,
+  WECHAT_PUSH_FILE,
 };

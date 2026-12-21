@@ -34,6 +34,12 @@ import {
   feishuStatus,
   buildTunnelMessage,
   sendFeishuText,
+  validateWechatPushToken,
+  saveWechatPush,
+  loadWechatPush,
+  clearWechatPush,
+  wechatPushStatus,
+  sendWechatPush,
 } from './notify';
 import type { AppConfig, RuntimeState, UpdateState, TokenStatus, SyncState, SyncPushResult, SyncFileInfo, SyncPublicCheck } from './types';
 import type { BrowserWindowConstructorOptions } from 'electron';
@@ -159,6 +165,7 @@ function syncSnapshot(): SyncState {
     chunkSize: 8 * 1024 * 1024,
     lastPush,
     webhook: feishuStatus(),
+    wechatPush: wechatPushStatus(),
     publicCheck,
   };
 }
@@ -226,7 +233,7 @@ async function ensureSync(cfg: AppConfig): Promise<SyncServiceHandle | null> {
   }
 }
 
-/** 把当前公网地址（及局域网地址）推送到飞书机器人 */
+/** 把当前公网地址（及局域网地址）推送到已配置的飞书机器人 / 微信 */
 async function pushAddress(trigger: SyncPushResult['trigger']): Promise<SyncPushResult> {
   const finish = (ok: boolean, message: string): SyncPushResult => {
     lastPush = { at: Date.now(), ok, message, trigger };
@@ -235,8 +242,9 @@ async function pushAddress(trigger: SyncPushResult['trigger']): Promise<SyncPush
     return lastPush;
   };
   const webhook = loadFeishuWebhook();
-  if (!webhook) return finish(false, '飞书推送失败：尚未配置机器人 Webhook');
-  if (!runtime.publicUrl) return finish(false, '飞书推送失败：隧道未运行，暂无公网地址');
+  const wechatToken = loadWechatPush();
+  if (!webhook && !wechatToken) return finish(false, '推送失败：尚未配置飞书机器人或微信推送');
+  if (!runtime.publicUrl) return finish(false, '推送失败：隧道未运行，暂无公网地址');
   const cfg = loadConfig();
   const text = buildTunnelMessage({
     publicUrl: runtime.publicUrl,
@@ -244,8 +252,27 @@ async function pushAddress(trigger: SyncPushResult['trigger']): Promise<SyncPush
     mode: cfg.tunnelMode,
     serverName: os.hostname(),
   });
-  const res = await sendFeishuText(webhook, text);
-  return finish(res.ok, res.ok ? '已把最新地址推送到飞书' : `飞书推送失败：${res.error || '未知错误'}`);
+  const title = cfg.tunnelMode === 'named' ? 'Tunwell 固定域名已更新' : 'Tunwell 临时地址已更新';
+  const jobs: Promise<{ name: string; ok: boolean; error?: string }>[] = [];
+  if (webhook) {
+    jobs.push(sendFeishuText(webhook, text).then((r) => ({ name: '飞书', ...r })));
+  }
+  if (wechatToken) {
+    jobs.push(sendWechatPush(wechatToken, title, text).then((r) => ({ name: '微信', ...r })));
+  }
+  const results = await Promise.all(jobs);
+  const ok = results.every((r) => r.ok);
+  const okNames = results.filter((r) => r.ok).map((r) => r.name);
+  const failParts = results.filter((r) => !r.ok).map((r) => `${r.name}推送失败：${r.error || '未知错误'}`);
+  let message: string;
+  if (ok) {
+    message = `已把最新地址推送到${okNames.join('、')}`;
+  } else if (okNames.length > 0) {
+    message = `已推送到${okNames.join('、')}；${failParts.join('；')}`;
+  } else {
+    message = failParts.join('；');
+  }
+  return finish(ok, message);
 }
 
 function validateConfig(cfg: AppConfig | null | undefined): string | null {
@@ -642,8 +669,8 @@ async function startFlow(rawConfig: AppConfig): Promise<RuntimeState> {
     startSleepGuard();
     pushLog(`[tunnel] 公网地址: ${tunnel.url}`);
     notify('Tunwell 已启动', tunnel.url);
-    // 隧道启动成功后自动把新地址推送到飞书（失败只记日志，不影响隧道）
-    if (cfg.pushOnTunnelStart && feishuStatus().configured) {
+    // 隧道启动成功后自动把新地址推送到飞书 / 微信（失败只记日志，不影响隧道）
+    if (cfg.pushOnTunnelStart && (feishuStatus().configured || wechatPushStatus().configured)) {
       void pushAddress('auto');
     }
     // 从公网侧探测本机备份服务是否可达（后台执行，不阻塞启动）
@@ -816,6 +843,24 @@ app.whenReady().then(async () => {
   ipcMain.handle('notify:clearWebhook', () => {
     clearFeishuWebhook();
     pushLog('[notify] 飞书 Webhook 已清除');
+    broadcastSync();
+    return syncSnapshot();
+  });
+
+  ipcMain.handle('notify:saveWechatPush', (_e, token: string) => {
+    const invalid = validateWechatPushToken(token);
+    if (invalid) return { ok: false, encrypted: false, error: invalid, sync: syncSnapshot() };
+    const res = saveWechatPush(token);
+    if (res.ok) {
+      pushLog(`[notify] 微信推送 Token 已保存（${res.encrypted ? '系统加密存储' : 'Base64 混淆存储，系统不支持加密'}）`);
+    }
+    broadcastSync();
+    return { ...res, sync: syncSnapshot() };
+  });
+
+  ipcMain.handle('notify:clearWechatPush', () => {
+    clearWechatPush();
+    pushLog('[notify] 微信推送 Token 已清除');
     broadcastSync();
     return syncSnapshot();
   });

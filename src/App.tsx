@@ -10,7 +10,9 @@ const EMPTY_UPDATE: UpdateState = {
 const EMPTY_SYNC: SyncState = {
   running: false, port: null, error: null, lanUrls: [], backupDir: '', pairCode: null, devices: [], recent: [],
   fileCount: 0, totalBytes: 0, freeBytes: null, chunkSize: 8 * 1024 * 1024, lastPush: null,
-  webhook: { configured: false, encryptionAvailable: false }, publicCheck: null,
+  webhook: { configured: false, encryptionAvailable: false },
+  wechatPush: { configured: false, encryptionAvailable: false },
+  publicCheck: null,
 };
 
 function formatBytes(n: number): string {
@@ -58,6 +60,8 @@ export default function App() {
   const [sync, setSync] = useState<SyncState>(EMPTY_SYNC);
   const [webhookInput, setWebhookInput] = useState('');
   const [webhookSaved, setWebhookSaved] = useState(false);
+  const [wechatTokenInput, setWechatTokenInput] = useState('');
+  const [wechatSaved, setWechatSaved] = useState(false);
   const [dirError, setDirError] = useState('');
   const [, setTick] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -296,6 +300,24 @@ export default function App() {
   const handleClearWebhook = async () => {
     setSync(await window.api.clearWebhook());
     setWebhookInput('');
+  };
+
+  const handleSaveWechatPush = async () => {
+    if (!wechatTokenInput.trim()) return;
+    const res = await window.api.saveWechatPush(wechatTokenInput.trim());
+    if (res.ok) {
+      setSync(res.sync);
+      setWechatTokenInput('');
+      setWechatSaved(true);
+      setTimeout(() => setWechatSaved(false), 1800);
+    } else {
+      alert(res.error || '保存微信推送失败');
+    }
+  };
+
+  const handleClearWechatPush = async () => {
+    setSync(await window.api.clearWechatPush());
+    setWechatTokenInput('');
   };
 
   const handlePushNow = async () => {
@@ -558,7 +580,7 @@ export default function App() {
                       </button>
                     </div>
                   ) : (
-                    <div className="sync-muted">启动隧道后生成；配置飞书推送后，地址变化会自动发给你</div>
+                    <div className="sync-muted">启动隧道后生成；配置飞书 / 微信推送后，地址变化会自动发给你</div>
                   )}
                   {publicUrl && sync.publicCheck && !sync.publicCheck.ok && (
                     <div className="alert alert-error sync-warn">{sync.publicCheck.detail}</div>
@@ -901,8 +923,8 @@ export default function App() {
                     </div>
                     <div className="setting-row">
                       <div className="setting-text">
-                        <div className="setting-title">启动隧道后自动推送地址到飞书</div>
-                        <div className="setting-desc">临时域名每次重启都会变化，收到推送后把新地址粘贴到 App 即可</div>
+                        <div className="setting-title">启动隧道后自动推送地址到飞书 / 微信</div>
+                        <div className="setting-desc">临时域名每次重启都会变化，收到推送后把新地址粘贴到 App 即可；已配置的飞书 / 微信渠道都会收到</div>
                       </div>
                       <label className="switch">
                         <input
@@ -941,23 +963,64 @@ export default function App() {
                         {sync.webhook.configured && (
                           <button className="btn btn-ghost" onClick={() => void handleClearWebhook()}>清除</button>
                         )}
-                        <button
-                          className="btn btn-primary"
-                          disabled={!sync.webhook.configured || !publicUrl}
-                          onClick={() => void handlePushNow()}
-                        >
-                          立即推送当前地址
-                        </button>
                       </div>
-                      {sync.lastPush && (
-                        <div className={`setting-desc${sync.lastPush.ok ? '' : ' push-fail'}`}>
-                          {formatTime(sync.lastPush.at)} · {sync.lastPush.message}
-                        </div>
-                      )}
                       <div className="setting-desc token-help">
                         获取方式：飞书群 → 设置 → 群机器人 → 添加机器人 → 自定义机器人 → 复制 Webhook 地址（无需开启签名校验）。
                         推送内容仅包含公网地址与局域网地址，不含设备 Token。
                       </div>
+                    </div>
+                    <div className="setting-row setting-row-col">
+                      <div className="setting-text">
+                        <div className="setting-title">
+                          微信推送（个人微信）
+                          <span className={`token-badge ${sync.wechatPush.configured ? 'on' : ''}`}>
+                            {sync.wechatPush.configured ? '已配置' : '未配置'}
+                          </span>
+                        </div>
+                        <div className="setting-desc">
+                          {sync.wechatPush.encryptionAvailable
+                            ? 'Token / SendKey 经系统加密后保存在本机，不会显示在界面或配置文件中'
+                            : '当前系统不支持加密存储，Token 将以混淆方式保存，请注意本机安全'}
+                        </div>
+                      </div>
+                      <input
+                        className="input mono"
+                        type="password"
+                        placeholder={sync.wechatPush.configured ? '已保存，输入可替换' : '粘贴 PushPlus Token 或 Server酱 SendKey'}
+                        value={wechatTokenInput}
+                        onChange={(e) => setWechatTokenInput(e.target.value)}
+                      />
+                      <div className="token-actions">
+                        <button className="btn" disabled={!wechatTokenInput.trim()} onClick={() => void handleSaveWechatPush()}>
+                          {wechatSaved ? '已保存 ✓' : '保存微信推送'}
+                        </button>
+                        {sync.wechatPush.configured && (
+                          <button className="btn btn-ghost" onClick={() => void handleClearWechatPush()}>清除</button>
+                        )}
+                      </div>
+                      <div className="setting-desc token-help">
+                        推荐 PushPlus（配置最简单）：微信扫码登录 pushplus.plus → 复制 token → 粘贴到这里（免费，每天 200 条）。
+                        也可用 Server酱：微信扫码登录 sct.ftqq.com 或 sc3.ft07.com → 复制 SendKey（SCT… / sctp…）→ 粘贴到这里（免费版每天 5 条）。
+                        也可以直接粘贴它们的 API 地址，会自动识别。
+                      </div>
+                    </div>
+                    <div className="setting-row">
+                      <div className="setting-text">
+                        <div className="setting-title">立即推送当前地址</div>
+                        <div className="setting-desc">已配置的渠道都会收到（飞书 / 微信），用于测试配置是否生效</div>
+                        {sync.lastPush && (
+                          <div className={`setting-desc${sync.lastPush.ok ? '' : ' push-fail'}`}>
+                            {formatTime(sync.lastPush.at)} · {sync.lastPush.message}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        className="btn btn-primary"
+                        disabled={!(sync.webhook.configured || sync.wechatPush.configured) || !publicUrl}
+                        onClick={() => void handlePushNow()}
+                      >
+                        立即推送
+                      </button>
                     </div>
                   </>
                 )}

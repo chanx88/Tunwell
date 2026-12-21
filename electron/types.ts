@@ -46,7 +46,7 @@ export interface AppConfig {
   backupDir: string;
   /** 是否允许同一局域网内的手机直连备份服务 */
   syncLan: boolean;
-  /** 隧道启动成功后是否自动把公网地址推送到飞书机器人 */
+  /** 隧道启动成功后是否自动把公网地址推送到飞书机器人 / 微信 */
   pushOnTunnelStart: boolean;
 }
 
@@ -137,7 +137,10 @@ export interface SyncState {
   freeBytes: number | null;
   chunkSize: number;
   lastPush: SyncPushResult | null;
+  /** 飞书机器人 Webhook 配置状态 */
   webhook: SyncWebhookStatus;
+  /** 微信推送（PushPlus / Server酱）配置状态 */
+  wechatPush: SyncWebhookStatus;
   /** 最近一次公网地址探测结果；隧道未运行或尚未完成探测时为 null */
   publicCheck: SyncPublicCheck | null;
 }

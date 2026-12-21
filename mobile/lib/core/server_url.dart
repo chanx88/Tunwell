@@ -77,7 +77,7 @@ String normalizeServerUrl(String raw) {
   return normalized;
 }
 
-/// 从一段文本（例如飞书推送消息、整段聊天记录）中提取第一个 http(s) 地址；
+/// 从一段文本（例如飞书 / 微信推送消息、整段聊天记录）中提取第一个 http(s) 地址；
 /// 找不到时退回第一行非空文本（方便用户直接粘贴纯地址）。
 String? extractServerUrlFromText(String text) {
   final match = RegExp("https?://[^\\s，。；、）)】\\]\"'<>]+").firstMatch(text);

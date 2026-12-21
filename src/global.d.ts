@@ -23,6 +23,8 @@ export interface TunwellApi {
   openBackupDir: () => Promise<{ ok: boolean; error?: string }>;
   saveWebhook: (url: string) => Promise<{ ok: boolean; encrypted: boolean; error?: string; sync: SyncState }>;
   clearWebhook: () => Promise<SyncState>;
+  saveWechatPush: (token: string) => Promise<{ ok: boolean; encrypted: boolean; error?: string; sync: SyncState }>;
+  clearWechatPush: () => Promise<SyncState>;
   pushNow: () => Promise<{ result: SyncPushResult; sync: SyncState }>;
   onSync: (cb: (state: SyncState) => void) => () => void;
   onState: (cb: (state: RuntimeState) => void) => () => void;

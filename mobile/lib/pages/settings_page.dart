@@ -429,7 +429,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _buildStepsCard(ThemeData theme) {
     final steps = <(IconData, String, String)>[
       (Icons.computer_rounded, '打开电脑端 Tunwell', '确认「手机备份」显示运行中，并启动隧道'),
-      (Icons.chat_bubble_outline_rounded, '复制电脑地址', '粘贴飞书推送里的公网地址，同一 Wi-Fi 也可填局域网地址'),
+      (Icons.chat_bubble_outline_rounded, '复制电脑地址', '粘贴飞书 / 微信推送里的公网地址，同一 Wi-Fi 也可填局域网地址'),
       (Icons.pin_outlined, '首次配对', '电脑端点「生成配对码」，输入 6 位数字完成首次配对'),
     ];
     return _card(
@@ -727,7 +727,7 @@ class _SettingsPageState extends State<SettingsPage> {
           Text('服务器地址', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
           const SizedBox(height: 4),
           Text(
-            '临时域名每次重启隧道都会变化：收到新的飞书推送后把新地址粘贴到这里保存即可，Token 不变，无需重新配对。',
+            '临时域名每次重启隧道都会变化：收到新的飞书 / 微信推送后把新地址粘贴到这里保存即可，Token 不变，无需重新配对。',
             style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.4),
           ),
           const SizedBox(height: 12),

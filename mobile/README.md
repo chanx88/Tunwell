@@ -5,7 +5,7 @@
 - 技术栈：Flutter / Dart（`material_ui`、`photo_manager`、`dio`、`video_player`、`flutter_foreground_task`、`flutter_secure_storage`、`connectivity_plus`）
 - 备份不会自动删原片：备份过程不会删除或修改手机里的照片和视频；如需释放空间，可手动进入「清理已备份原片」勾选删除（见下）
 - 备份前选择文件：每次点「备份」先进入「选择要备份的文件」页，勾选照片/视频后开始备份，或直接「备份全部」；不再持久化「备份范围」设置（自动备份仍备份全部，已备份的自动跳过）
-- 连接方式：粘贴电脑端/飞书推送的公网地址（经 Cloudflare 隧道，自动补 `/__tunwell/sync` 前缀），或同一 Wi-Fi 下的局域网地址 `http://<电脑IP>:9527`
+- 连接方式：粘贴电脑端/飞书/微信推送的公网地址（经 Cloudflare 隧道，自动补 `/__tunwell/sync` 前缀），或同一 Wi-Fi 下的局域网地址 `http://<电脑IP>:9527`
 - 配对码只在首次配对时使用：配对后手机保存设备 Token，同时上报设备标识 `deviceUid`（Android ID 的哈希）；之后同一台手机换地址、重装 App 都无需再输配对码，自动免配对重连（`POST /api/reauth`）
 - 首页即相册：按手机型号筛选，默认展示「图片」缩略图（每张压缩到 50KB 以内），3 列网格；点击进入查看页先显缩略图再加载原图，视频可直接播放；长按进入多选，可把选中文件恢复到手机相册
 - 设置页集中管理：连接状态与检测、服务器地址、自动备份 / 仅 Wi-Fi / 仅充电时、后台保活、立即备份、本机信息、重新配对 / 解除配对
@@ -30,7 +30,7 @@ flutter build apk --release   # 产物 build/app/outputs/flutter-apk/app-release
 
 | 路径 | 说明 |
 | --- | --- |
-| `lib/core/server_url.dart` | 地址归一化、从飞书推送文案提取地址（纯函数，有单测） |
+| `lib/core/server_url.dart` | 地址归一化、从飞书/微信推送文案提取地址（纯函数，有单测） |
 | `lib/api/sync_api.dart` | 配对 / 免配对重连 `reauth` / 设备信息 / 分片上传 / 文件列表 / 缩略图 / 原文件流式下载与 Range、异常分类 |
 | `lib/models.dart` | 数据模型：`BackedUpFile`、`FilePage`、`DeviceSource`、`ModelGroup`（按型号分组合并）等 |
 | `lib/services/backup_engine.dart` | 相册扫描、本地已备份跳过、SHA-256、8MB 分片断点续传、并发 2 路、失败重试、上传 ≤50KB 压缩缩略图 |

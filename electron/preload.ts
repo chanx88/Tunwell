@@ -28,6 +28,9 @@ contextBridge.exposeInMainWorld('api', {
   saveWebhook: (url: string) =>
     ipcRenderer.invoke('notify:saveWebhook', url) as Promise<{ ok: boolean; encrypted: boolean; error?: string; sync: SyncState }>,
   clearWebhook: () => ipcRenderer.invoke('notify:clearWebhook') as Promise<SyncState>,
+  saveWechatPush: (token: string) =>
+    ipcRenderer.invoke('notify:saveWechatPush', token) as Promise<{ ok: boolean; encrypted: boolean; error?: string; sync: SyncState }>,
+  clearWechatPush: () => ipcRenderer.invoke('notify:clearWechatPush') as Promise<SyncState>,
   pushNow: () => ipcRenderer.invoke('notify:push') as Promise<{ result: SyncPushResult; sync: SyncState }>,
   onSync: (cb: (state: SyncState) => void) => {
     const handler = (_e: unknown, state: SyncState) => cb(state);

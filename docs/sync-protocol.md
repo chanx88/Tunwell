@@ -182,6 +182,7 @@
 <Electron userData>/
   sync-devices.json              已配对设备（id/name/model/tokenHash/uidHash），切换备份目录无需重新配对
   feishu-webhook.dat             飞书机器人 Webhook（safeStorage 加密；不可用时 Base64 混淆）
+  wechat-push.dat                微信推送 Token / SendKey（PushPlus / Server酱，safeStorage 加密；不可用时 Base64 混淆）
 ```
 
 文件名清洗：同时按 `/`、`\` 取 basename 防路径穿越；替换控制字符与 Windows 非法字符；去掉结尾点/空格；规避 Windows 保留设备名（CON/PRN/NUL/COM1 等）；超长截断并保留扩展名。

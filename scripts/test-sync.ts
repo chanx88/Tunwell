@@ -10,7 +10,15 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { startSyncService, INTERNAL_SYNC_PATH } from '../dist-electron/sync-service';
 import { sanitizeFileName, dateFolder } from '../dist-electron/sync-store';
-import { validateFeishuWebhook, buildTunnelMessage } from '../dist-electron/notify';
+import {
+  validateFeishuWebhook,
+  buildTunnelMessage,
+  normalizeWechatPushToken,
+  validateWechatPushToken,
+  buildWechatPushRequest,
+  parsePushPlusResponse,
+  parseServerChanResponse,
+} from '../dist-electron/notify';
 import { startProxy } from '../dist-electron/proxy';
 import { probePublicSync } from '../dist-electron/public-probe';
 
@@ -173,6 +181,58 @@ async function upload(
   check(msg.includes('每次重启隧道都会变化'), '临时域名文案提示地址会变化');
   const msgNamed = buildTunnelMessage({ publicUrl: 'https://tunwell.example.com', lanUrls: [], mode: 'named', now: 0 });
   check(!msgNamed.includes('每次重启隧道都会变化'), '固定域名文案不提示地址变化');
+
+  // 微信推送（个人微信：PushPlus / Server酱）
+  const ppToken = '3cbc5eab19fe512e80677540fbde332a';
+  check(validateWechatPushToken(ppToken) === null, '合法 PushPlus Token 通过校验');
+  check(validateWechatPushToken('SCT264123TabcDEF123456') === null, '合法 Server酱 Turbo SendKey 通过校验');
+  check(validateWechatPushToken('sctp12345tAbCdEf123456') === null, '合法 Server酱³ SendKey 通过校验');
+  check(validateWechatPushToken('') !== null && validateWechatPushToken('abc') !== null, '空或过短的微信推送 Token 被拒绝');
+  check(
+    validateWechatPushToken('https://evil.example.com/send/3cbc5eab19fe512e80677540fbde332a') !== null,
+    '非推送服务域名的地址被拒绝'
+  );
+  check(
+    normalizeWechatPushToken(' https://www.pushplus.plus/send/3cbc5eab19fe512e80677540fbde332a ') === ppToken,
+    '可从 PushPlus API 地址提取 Token'
+  );
+  check(
+    normalizeWechatPushToken('https://sctapi.ftqq.com/SCT264123TabcDEF123456.send') === 'SCT264123TabcDEF123456',
+    '可从 Server酱 Turbo API 地址提取 SendKey'
+  );
+  check(
+    normalizeWechatPushToken('https://12345.push.ft07.com/send/sctp12345tAbCdEf123456.send') === 'sctp12345tAbCdEf123456',
+    '可从 Server酱³ API 地址提取 SendKey'
+  );
+  const ppReq = buildWechatPushRequest(ppToken, 'Tunwell 临时地址已更新', msg);
+  check(
+    ppReq.ok &&
+      ppReq.request.provider === 'pushplus' &&
+      ppReq.request.url === 'https://www.pushplus.plus/send' &&
+      ppReq.request.body.includes('"template":"txt"') &&
+      ppReq.request.body.includes(ppToken) &&
+      ppReq.request.body.includes('https://abc-def.trycloudflare.com'),
+    'PushPlus 请求地址与 JSON 正文正确'
+  );
+  const scReq = buildWechatPushRequest('SCT264123TabcDEF123456', '标题', '正文\n第二行');
+  check(
+    scReq.ok &&
+      scReq.request.provider === 'serverchan' &&
+      scReq.request.url === 'https://sctapi.ftqq.com/SCT264123TabcDEF123456.send' &&
+      scReq.request.body.includes('desp=') &&
+      scReq.request.body.includes(encodeURIComponent('正文\n第二行')),
+    'Server酱 Turbo 请求地址与表单正文正确'
+  );
+  const sc3Req = buildWechatPushRequest('sctp12345tAbCdEf123456', '标题', '正文');
+  check(
+    sc3Req.ok && sc3Req.request.url === 'https://12345.push.ft07.com/send/sctp12345tAbCdEf123456.send',
+    'Server酱³ 请求地址按 SendKey 中的 uid 拼接'
+  );
+  check(parsePushPlusResponse(200, '{"code":200,"msg":"请求成功","data":"flow"}').ok === true, 'PushPlus code=200 视为成功');
+  const ppErr = parsePushPlusResponse(200, '{"code":999,"msg":"请求失败","data":"token不存在"}');
+  check(ppErr.ok === false && !!ppErr.error?.includes('token不存在'), 'PushPlus 失败响应带出具体原因');
+  check(parseServerChanResponse(200, '{"code":0,"message":"","data":{"errno":0}}').ok === true, 'Server酱 code=0 视为成功');
+  check(parseServerChanResponse(200, '{"code":40001,"message":"bad sendkey"}').ok === false, 'Server酱 非 0 code 视为失败');
 
   const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunwell-sync-'));
   const logs: string[] = [];
