@@ -628,7 +628,14 @@ async function startSyncService(opts: SyncServiceOptions): Promise<SyncServiceHa
       sendJson(res, 400, { error: '无效的请求地址', code: 'BAD_URL' });
       return;
     }
-    const p = url.pathname;
+    // 兼容两种转发方式：代理 stripPrefix 后路径就是 /api/...；若隧道把 /__tunwell/sync
+    // 前缀原样转发过来（例如 Public Hostname 直接指向备份服务端口），这里同样能识别
+    let p = url.pathname;
+    if (p === INTERNAL_SYNC_PATH) {
+      p = '/';
+    } else if (p.startsWith(`${INTERNAL_SYNC_PATH}/`)) {
+      p = p.slice(INTERNAL_SYNC_PATH.length);
+    }
 
     // ---- 公开接口 ----
     if (method === 'GET' && p === '/api/health') {

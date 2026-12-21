@@ -85,6 +85,15 @@ class UnauthorizedException extends SyncException {
   UnauthorizedException([super.message = '设备未授权或已被移除，请在电脑端重新生成配对码后重新配对']);
 }
 
+/// 内部使用：收到非 JSON 响应（可能是被分流到其他服务的网页），需要重试
+class _RetryableNonJson implements Exception {
+  const _RetryableNonJson(this.status, this.body, this.contentType);
+
+  final int status;
+  final String body;
+  final String? contentType;
+}
+
 /// 分片偏移与服务端不一致，需要按服务端返回的 received 续传
 class OffsetMismatchException extends SyncException {
   OffsetMismatchException(int received, [String? message])
@@ -130,7 +139,7 @@ class SyncApi {
     Object? body,
     Map<String, String>? headers,
   }) async {
-    const maxAttempts = 3;
+    const maxAttempts = 5;
     for (var attempt = 1; ; attempt++) {
       Response<String> res;
       try {
@@ -164,9 +173,9 @@ class SyncApi {
         throw SyncException(msg ?? '服务器返回错误（HTTP $status）',
             code: code, status: status, received: (json['received'] as num?)?.toInt());
       }
-      // 非 JSON 响应可能是隧道被其他机器分流（随机返回别的网页）或刚启动的网关错误页，重试几次
+      // 非 JSON 响应可能是隧道被其他机器分流（随机返回别的网页）或刚启动的网关错误页，多试几次
       if (json == null && attempt < maxAttempts) {
-        await Future<void>.delayed(Duration(milliseconds: 400 * attempt));
+        await Future<void>.delayed(Duration(milliseconds: 250 * attempt));
         continue;
       }
       throw failureForNonJsonResponse(
@@ -258,7 +267,28 @@ class SyncApi {
   }
 
   /// 上传一个分片；偏移不连续时抛 [OffsetMismatchException]（带服务端 received）
+  ///
+  /// 非 JSON 响应（例如固定域名隧道被其他机器分流、随机返回网页）会重试几次，
+  /// 与 [_request] 保持一致的重试策略。
   Future<int> uploadChunk(String sessionId, int offset, Uint8List data) async {
+    const maxAttempts = 5;
+    for (var attempt = 1; ; attempt++) {
+      try {
+        return await _uploadChunkOnce(sessionId, offset, data);
+      } on _RetryableNonJson catch (e) {
+        if (attempt >= maxAttempts) {
+          throw failureForNonJsonResponse(
+            status: e.status,
+            body: e.body,
+            contentType: e.contentType,
+          );
+        }
+        await Future<void>.delayed(Duration(milliseconds: 250 * attempt));
+      }
+    }
+  }
+
+  Future<int> _uploadChunkOnce(String sessionId, int offset, Uint8List data) async {
     final uri = Uri.parse('$baseUrl/api/upload/$sessionId/chunk?offset=$offset');
     try {
       final req = await _httpClient.openUrl('PUT', uri).timeout(const Duration(seconds: 20));
@@ -281,13 +311,11 @@ class SyncApi {
       if (status == 409 && received != null) {
         throw OffsetMismatchException(received, json?['error']?.toString());
       }
-      if (status == 401) throw UnauthorizedException(json?['error']?.toString() ?? '设备未授权或已被移除，请在电脑端重新生成配对码后重新配对');
+      if (status == 401) {
+        throw UnauthorizedException(json?['error']?.toString() ?? '设备未授权或已被移除，请在电脑端重新生成配对码后重新配对');
+      }
       if (json == null) {
-        throw failureForNonJsonResponse(
-          status: status,
-          body: text,
-          contentType: resp.headers.contentType?.mimeType,
-        );
+        throw _RetryableNonJson(status, text, resp.headers.contentType?.mimeType);
       }
       throw SyncException(json['error']?.toString() ?? '上传分片失败（HTTP $status）',
           code: json['code']?.toString(), status: status);

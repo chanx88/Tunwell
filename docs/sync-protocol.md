@@ -11,6 +11,7 @@
 | 固定域名（Named Tunnel） | `https://tunwell.example.com` | `https://tunwell.example.com/__tunwell/sync` |
 
 - 隧道转发到本地代理，代理里有一条内部路由 `/__tunwell/sync` → `http://127.0.0.1:<syncPort>`（`stripPrefix: true`），因最长前缀优先，不会被用户自定义路由覆盖。
+- 备份服务本身也兼容带前缀的路径：即使固定域名的 Public Hostname 直接指向备份服务端口（9527）而不是代理端口（8080），带 `/__tunwell/sync` 前缀的配对、上传等请求同样会被识别。
 - 客户端 `mobile/lib/core/server_url.dart` 的 `tryNormalizeServerUrl()` 负责自动归一化：公网域名未带路径时自动补 `/__tunwell/sync`，私有地址（`127.*`、`10.*`、`172.16-31.*`、`192.168.*`、`*.local`）保持根路径。
 - 临时域名每次重启隧道都会变化；设备 Token 不变，App 只需更新地址，无需重新配对。
 

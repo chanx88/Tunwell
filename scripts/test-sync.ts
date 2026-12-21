@@ -185,6 +185,14 @@ async function upload(
     r = await req(port, 'GET', '/api/me', { token });
     check(r.status === 200 && r.json.serverName === 'TestPC' && r.json.version === '1.2.3', '带 Token 访问 /api/me 成功');
 
+    r = await req(port, 'GET', `${INTERNAL_SYNC_PATH}/api/health`);
+    check(r.status === 200 && r.json.service === 'tunwell-sync', '备份服务直接收到带 /__tunwell/sync 前缀的请求也能识别');
+    r = await req(port, 'GET', `${INTERNAL_SYNC_PATH}/api/me`, { token });
+    check(r.status === 200 && r.json.serverName === 'TestPC', '带前缀直接访问 /api/me 成功');
+    const pairDirectPrefix = svc.newPairCode();
+    r = await req(port, 'POST', `${INTERNAL_SYNC_PATH}/api/pair`, { body: { code: pairDirectPrefix.code, deviceName: 'DirectPrefix' } });
+    check(r.status === 200 && typeof r.json.deviceToken === 'string', '隧道直连备份服务端口时带前缀也能配对成功');
+
     const devicesFile = path.join(backupDir, '.tunwell', 'devices.json');
     const devicesRaw = fs.readFileSync(devicesFile, 'utf8');
     check(!devicesRaw.includes(token), '设备文件不保存 Token 明文（仅存 sha256）');
@@ -270,6 +278,14 @@ async function upload(
       check(r.status === 200 && r.json.service === 'tunwell-sync', '经代理访问 /__tunwell/sync/api/health 成功');
       r = await req(proxy.port, 'GET', `${INTERNAL_SYNC_PATH}/api/me`, { token });
       check(r.status === 200 && r.json.serverName === 'TestPC', '经代理携带 Token 访问 /api/me 成功');
+      const pairViaProxy = svc.newPairCode();
+      r = await req(proxy.port, 'POST', `${INTERNAL_SYNC_PATH}/api/pair`, { body: { code: pairViaProxy.code, deviceName: 'PrefixPhone' } });
+      check(r.status === 200 && typeof r.json.deviceToken === 'string', '经代理用带 /__tunwell/sync 前缀的地址配对成功');
+      const prefixToken = r.json.deviceToken;
+      r = await req(proxy.port, 'GET', `${INTERNAL_SYNC_PATH}/api/me`, { token: prefixToken });
+      check(r.status === 200 && r.json.serverName === 'TestPC', '前缀配对拿到的 Token 可正常鉴权');
+      r = await req(proxy.port, 'POST', `${INTERNAL_SYNC_PATH}/api/upload/init`, { token: prefixToken, body: { sha256: sha256(makeBuffer(64, 9)), size: 64, name: 'prefix.jpg' } });
+      check(r.status === 200 && typeof r.json.sessionId === 'string', '经代理用带前缀的地址创建上传会话成功');
       const viaProxy = await upload(proxy.port, INTERNAL_SYNC_PATH, token, 'proxy.jpg', makeBuffer(CHUNK + 500, 5));
       check(viaProxy.complete?.status === 200 && viaProxy.complete.json.verified === true, '经代理完成分片上传与校验');
     } finally {
