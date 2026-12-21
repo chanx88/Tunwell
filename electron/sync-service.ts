@@ -239,7 +239,8 @@ function parseRange(header: string | undefined, size: number): { start: number; 
   return { start, end };
 }
 
-const MAX_THUMB_BYTES = 2 * 1024 * 1024;
+/** 缩略图上限 50KB：列表页只展示压缩图，点击查看时再加载原图 */
+const MAX_THUMB_BYTES = 50 * 1024;
 
 function listenWithRetry(server: http.Server, port: number, host: string, attemptsLeft: number): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -968,7 +969,7 @@ async function startSyncService(opts: SyncServiceOptions): Promise<SyncServiceHa
           } catch (err) {
             const status = (err as { status?: number }).status || 400;
             sendJson(res, status, {
-              error: status === 413 ? '缩略图过大（上限 2MB）' : '读取缩略图失败',
+              error: status === 413 ? '缩略图过大（上限 50KB）' : '读取缩略图失败',
               code: status === 413 ? 'THUMB_TOO_LARGE' : 'BAD_REQUEST',
             });
             return;

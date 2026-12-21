@@ -542,8 +542,12 @@ async function upload(
     check(raw.status === 404 && JSON.parse(raw.body.toString()).code === 'FILE_NOT_FOUND', '给不存在的文件上传缩略图返回 404');
     raw = await reqRaw(port2, 'PUT', `/api/files/${imgB2.fileId}/thumb`, { token, body: Buffer.alloc(0) });
     check(raw.status === 400, '空缩略图被拒绝');
-    raw = await reqRaw(port2, 'PUT', `/api/files/${imgB2.fileId}/thumb`, { token, body: Buffer.alloc(2 * 1024 * 1024 + 1) });
-    check(raw.status === 413 && JSON.parse(raw.body.toString()).code === 'THUMB_TOO_LARGE', '超过 2MB 的缩略图被拒绝');
+    raw = await reqRaw(port2, 'PUT', `/api/files/${imgB2.fileId}/thumb`, { token, body: Buffer.alloc(50 * 1024 + 1) });
+    check(raw.status === 413 && JSON.parse(raw.body.toString()).code === 'THUMB_TOO_LARGE', '超过 50KB 的缩略图被拒绝');
+    raw = await reqRaw(port2, 'PUT', `/api/files/${imgB2.fileId}/thumb`, { token, body: Buffer.alloc(50 * 1024) });
+    check(raw.status === 200 && JSON.parse(raw.body.toString()).ok === true, '正好 50KB 的缩略图允许上传');
+    raw = await reqRaw(port2, 'GET', `/api/files/${imgB2.fileId}/thumb`, { token });
+    check(raw.status === 200 && raw.body.length === 50 * 1024, '50KB 缩略图可完整读取');
 
     raw = await reqRaw(port2, 'GET', `/api/files/${imgB1.fileId}/content`, { token });
     check(

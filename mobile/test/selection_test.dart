@@ -93,6 +93,38 @@ void main() {
       expect(decoded.height, 480);
       expect(encodeThumbJpeg(Uint8List.fromList([1, 2, 3])), isNull);
     });
+
+    test('大图自动压缩到 50KB 以内（逐档降质量/缩小尺寸）', () {
+      // 随机噪点图在 480px 高质量 JPEG 下会明显超过 50KB
+      final source = img.Image(width: 640, height: 480);
+      var seed = 12345;
+      for (var y = 0; y < source.height; y++) {
+        for (var x = 0; x < source.width; x++) {
+          seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+          source.setPixelRgb(x, y, seed & 0xff, (seed >> 8) & 0xff, (seed >> 16) & 0xff);
+        }
+      }
+      final png = Uint8List.fromList(img.encodePng(source));
+      final resized = img.copyResize(img.decodeImage(png)!, width: 480, interpolation: img.Interpolation.average);
+      expect(img.encodeJpg(resized, quality: 72).length, greaterThan(kThumbMaxBytes));
+
+      final thumb = encodeThumbJpeg(png);
+      expect(thumb, isNotNull);
+      expect(thumb!.length, lessThanOrEqualTo(kThumbMaxBytes));
+      expect(looksLikeImageBytes(thumb), isTrue);
+      final decoded = img.decodeImage(thumb);
+      expect(decoded, isNotNull);
+      expect(decoded!.width, lessThanOrEqualTo(480));
+    });
+
+    test('支持自定义 maxBytes 上限', () {
+      final source = img.Image(width: 800, height: 400);
+      img.fill(source, color: img.ColorRgb8(120, 160, 220));
+      final png = Uint8List.fromList(img.encodePng(source));
+      final thumb = encodeThumbJpeg(png, maxBytes: 4 * 1024)!;
+      expect(thumb.length, lessThanOrEqualTo(4 * 1024));
+      expect(looksLikeImageBytes(thumb), isTrue);
+    });
   });
 
   group('固定域名隧道被分流返回网页时自动重试', () {

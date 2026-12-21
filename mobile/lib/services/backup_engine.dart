@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
@@ -10,6 +11,7 @@ import '../api/sync_api.dart';
 import '../models.dart';
 import 'foreground_service.dart';
 import 'settings_store.dart';
+import 'thumb_codec.dart';
 
 enum BackupPhase { idle, scanning, running, stopping, done, error }
 
@@ -433,11 +435,18 @@ class BackupEngine extends ChangeNotifier {
     }
   }
 
-  /// 上传缩略图（首页画廊用）：失败不影响备份结果
+  /// 上传缩略图（首页画廊用）：自动压缩到 50KB 以内再上传（原图仍完整上传），失败不影响备份结果
   Future<void> _uploadThumb(SyncApi api, AssetEntity asset, String fileId) async {
     try {
-      final bytes = await asset.thumbnailDataWithSize(const ThumbnailSize(480, 480), quality: 72);
-      if (bytes == null || bytes.isEmpty || bytes.length > 2 * 1024 * 1024) return;
+      // 让系统生成 480px 小图，再在后台 isolate 压缩到 ≤50KB，避免上传过大的缩略图
+      final raw = await asset.thumbnailDataWithSize(const ThumbnailSize(480, 480), quality: 90);
+      if (raw == null || raw.isEmpty) return;
+      var bytes = await Isolate.run(() => encodeThumbJpeg(raw));
+      if (bytes == null || bytes.isEmpty || bytes.length > kThumbMaxBytes) {
+        // 无法重新编码（极少见）时，仅在原始缩略图本身已 ≤50KB 的情况下直接上传
+        if (raw.length <= kThumbMaxBytes && looksLikeImageBytes(raw)) bytes = raw;
+      }
+      if (bytes == null || bytes.isEmpty || bytes.length > kThumbMaxBytes) return;
       await api.uploadThumbnail(fileId, bytes);
     } catch (_) {
       /* 缩略图上传失败忽略，画廊会回退到原图或占位图 */

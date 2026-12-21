@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
-import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 import 'package:photo_manager/photo_manager.dart';
 
@@ -11,6 +10,9 @@ import '../api/sync_api.dart';
 import '../models.dart';
 import 'device_identity.dart';
 import 'settings_store.dart';
+import 'thumb_codec.dart';
+
+export 'thumb_codec.dart' show kThumbMaxBytes, encodeThumbJpeg;
 
 /// 从电脑恢复文件到手机相册的结果
 class RestoreOutcome {
@@ -367,37 +369,38 @@ class BackupRepository extends ChangeNotifier {
     final cache = File('${dir.path}/${f.id}.jpg');
     if (await cache.exists()) {
       final len = await cache.length();
-      if (len > 0 && await _isValidCachedImage(cache)) return cache;
-      // 旧版本可能在固定域名被分流时把网页当成缩略图缓存下来，这里校验失败就删掉重下
+      // 缓存必须是合法图片且不超过 50KB（旧版本缓存的网页或超大缩略图会被丢弃重下）
+      if (len > 0 && len <= kThumbMaxBytes && await _isValidCachedImage(cache)) return cache;
       try {
         await cache.delete();
       } catch (_) {}
     }
     await dir.create(recursive: true);
     return _limited(() async {
-      // 1) 优先取电脑端保存的缩略图（备份时手机上传）
+      // 1) 优先取电脑端保存的缩略图（备份时手机上传，≤50KB）
       try {
-        final bytes = await _run((api, base) => api.fetchFileBytes(f.id, kind: 'thumb', maxBytes: 2 * 1024 * 1024));
+        Uint8List? bytes =
+            await _run((api, base) => api.fetchFileBytes(f.id, kind: 'thumb', maxBytes: 2 * 1024 * 1024));
         if (bytes != null && bytes.isNotEmpty && looksLikeImageBytes(bytes)) {
-          final tmp = File('${cache.path}.part');
-          await tmp.writeAsBytes(bytes, flush: true);
-          if (await cache.exists()) await cache.delete();
-          await tmp.rename(cache.path);
-          return cache;
+          if (bytes.length > kThumbMaxBytes) {
+            // 旧版本上传的缩略图超过 50KB：本地重新压缩到 50KB 以内并回传电脑端替换
+            bytes = await _compressThumb(bytes);
+          }
+          if (bytes != null && bytes.isNotEmpty && bytes.length <= kThumbMaxBytes) {
+            await _writeThumbCache(cache, bytes);
+            return cache;
+          }
         }
       } catch (_) {
         /* 回退原图 */
       }
-      // 2) 旧备份没有缩略图：图片下载原图 → 本地生成小缩略图缓存并传回电脑端，下次即可秒开
+      // 2) 旧备份没有缩略图：图片下载原图 → 本地生成 ≤50KB 缩略图缓存并传回电脑端，下次即可秒开
       if (f.isVideo) return null;
       try {
         final original = await ensureOriginal(f);
         final thumbBytes = await _buildThumbJpeg(original);
-        if (thumbBytes != null && thumbBytes.isNotEmpty) {
-          final tmp = File('${cache.path}.part');
-          await tmp.writeAsBytes(thumbBytes, flush: true);
-          if (await cache.exists()) await cache.delete();
-          await tmp.rename(cache.path);
+        if (thumbBytes != null && thumbBytes.isNotEmpty && thumbBytes.length <= kThumbMaxBytes) {
+          await _writeThumbCache(cache, thumbBytes);
           try {
             await _run((api, base) => api.uploadThumbnail(f.id, thumbBytes));
           } catch (_) {
@@ -411,6 +414,13 @@ class BackupRepository extends ChangeNotifier {
         return null;
       }
     });
+  }
+
+  Future<void> _writeThumbCache(File cache, Uint8List bytes) async {
+    final tmp = File('${cache.path}.part');
+    await tmp.writeAsBytes(bytes, flush: true);
+    if (await cache.exists()) await cache.delete();
+    await tmp.rename(cache.path);
   }
 
   /// 读取文件头校验缓存：不能是 HTML 网页，图片必须是合法图片头
@@ -503,7 +513,7 @@ class BackupRepository extends ChangeNotifier {
     return RestoreOutcome(saved: saved, failures: failures);
   }
 
-  /// 在后台 isolate 把原图缩放并编码成 JPEG 缩略图（最长边 480，质量 72）
+  /// 在后台 isolate 把原图压缩成 ≤50KB 的 JPEG 缩略图
   Future<Uint8List?> _buildThumbJpeg(File file) async {
     try {
       final bytes = await file.readAsBytes();
@@ -513,22 +523,17 @@ class BackupRepository extends ChangeNotifier {
     }
   }
 
+  /// 把已有图片字节（如旧版本上传的超大缩略图）在后台 isolate 重新压缩到 ≤50KB
+  Future<Uint8List?> _compressThumb(Uint8List bytes) async {
+    try {
+      return await Isolate.run(() => encodeThumbJpeg(bytes));
+    } catch (_) {
+      return null;
+    }
+  }
+
   String _describe(Object e) {
     if (e is SyncException) return e.message;
     return e.toString();
-  }
-}
-
-/// 把图片字节缩放并编码为 JPEG 缩略图；无法解码时返回 null
-Uint8List? encodeThumbJpeg(Uint8List bytes, {int maxSide = 480, int quality = 72}) {
-  try {
-    final decoded = img.decodeImage(bytes);
-    if (decoded == null) return null;
-    final resized = decoded.width >= decoded.height
-        ? img.copyResize(decoded, width: maxSide, interpolation: img.Interpolation.average)
-        : img.copyResize(decoded, height: maxSide, interpolation: img.Interpolation.average);
-    return Uint8List.fromList(img.encodeJpg(resized, quality: quality));
-  } catch (_) {
-    return null;
   }
 }

@@ -145,11 +145,11 @@
 
 ### `PUT /api/files/:id/thumb`（鉴权，二进制 JPEG）
 
-上传缩略图（≤ 2MB），成功 `200 { "ok": true }`；空请求体 `400`；超过 2MB `413 THUMB_TOO_LARGE`。文件不存在 `404 FILE_NOT_FOUND`。缓存在 `<备份目录>/.tunwell/thumbs/<fileId>.jpg`。
+上传缩略图（≤ 50KB 的 JPEG），成功 `200 { "ok": true }`；空请求体 `400`；超过 50KB `413 THUMB_TOO_LARGE`。文件不存在 `404 FILE_NOT_FOUND`。缓存在 `<备份目录>/.tunwell/thumbs/<fileId>.jpg`。手机端上传前会把缩略图自动压缩到 50KB 以内，原图仍完整上传、不压缩。
 
 ### `GET|HEAD /api/files/:id/thumb`（鉴权）
 
-返回 JPEG 缩略图（`Cache-Control: private, max-age=86400`）；未上传缩略图：`404 THUMB_NOT_FOUND`。客户端收到 404 时回退到下载原图生成缩略图（视频显示占位）。
+返回 JPEG 缩略图（`Cache-Control: private, max-age=86400`）；未上传缩略图：`404 THUMB_NOT_FOUND`。客户端收到 404 或旧版本留下的 >50KB 缩略图时，回退到下载原图（或重新压缩旧缩略图）生成 ≤50KB 的缩略图并回传电脑端（视频无原图可解码时显示占位）。
 
 ### 桌面端本地 IPC（不走 HTTP）
 
