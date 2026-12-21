@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ACCENT_COLORS } from '../electron/types';
-import type { AppConfig, RuntimeState, Route, Protocol, UpdateState, TokenStatus, SyncState } from '../electron/types';
+import type { AppConfig, RuntimeState, Route, Protocol, UpdateState, TokenStatus, SyncState, WechatPushConfig } from '../electron/types';
 
 const EMPTY_RUNTIME: RuntimeState = { status: 'stopped', publicUrl: null, proxyPort: null, error: null, logs: [] };
 const EMPTY_UPDATE: UpdateState = {
@@ -60,7 +60,7 @@ export default function App() {
   const [sync, setSync] = useState<SyncState>(EMPTY_SYNC);
   const [webhookInput, setWebhookInput] = useState('');
   const [webhookSaved, setWebhookSaved] = useState(false);
-  const [wechatTokenInput, setWechatTokenInput] = useState('');
+  const [wechatForm, setWechatForm] = useState<WechatPushConfig>({ appId: '', appSecret: '', openId: '', templateId: '' });
   const [wechatSaved, setWechatSaved] = useState(false);
   const [dirError, setDirError] = useState('');
   const [, setTick] = useState(0);
@@ -302,12 +302,15 @@ export default function App() {
     setWebhookInput('');
   };
 
+  const wechatFormReady =
+    !!wechatForm.appId.trim() && !!wechatForm.appSecret.trim() && !!wechatForm.openId.trim() && !!wechatForm.templateId.trim();
+
   const handleSaveWechatPush = async () => {
-    if (!wechatTokenInput.trim()) return;
-    const res = await window.api.saveWechatPush(wechatTokenInput.trim());
+    if (!wechatFormReady) return;
+    const res = await window.api.saveWechatPush(wechatForm);
     if (res.ok) {
       setSync(res.sync);
-      setWechatTokenInput('');
+      setWechatForm({ appId: '', appSecret: '', openId: '', templateId: '' });
       setWechatSaved(true);
       setTimeout(() => setWechatSaved(false), 1800);
     } else {
@@ -317,7 +320,7 @@ export default function App() {
 
   const handleClearWechatPush = async () => {
     setSync(await window.api.clearWechatPush());
-    setWechatTokenInput('');
+    setWechatForm({ appId: '', appSecret: '', openId: '', templateId: '' });
   };
 
   const handlePushNow = async () => {
@@ -972,26 +975,45 @@ export default function App() {
                     <div className="setting-row setting-row-col">
                       <div className="setting-text">
                         <div className="setting-title">
-                          微信推送（个人微信）
+                          微信推送（个人微信 · 公众号模板消息）
                           <span className={`token-badge ${sync.wechatPush.configured ? 'on' : ''}`}>
                             {sync.wechatPush.configured ? '已配置' : '未配置'}
                           </span>
                         </div>
                         <div className="setting-desc">
+                          配置一次永久使用：电脑端自动获取并续期 access_token，不需要每天登录第三方推送网站。
                           {sync.wechatPush.encryptionAvailable
-                            ? 'Token / SendKey 经系统加密后保存在本机，不会显示在界面或配置文件中'
-                            : '当前系统不支持加密存储，Token 将以混淆方式保存，请注意本机安全'}
+                            ? ' AppSecret 等配置经系统加密后保存在本机，不会显示在界面或配置文件中。'
+                            : ' 当前系统不支持加密存储，配置将以混淆方式保存，请注意本机安全。'}
                         </div>
                       </div>
                       <input
                         className="input mono"
+                        placeholder={sync.wechatPush.configured ? 'AppID（已保存，修改时需重新填写全部 4 项）' : 'AppID（wx 开头，在微信公众平台测试号页面获取）'}
+                        value={wechatForm.appId}
+                        onChange={(e) => setWechatForm((prev) => ({ ...prev, appId: e.target.value }))}
+                      />
+                      <input
+                        className="input mono"
                         type="password"
-                        placeholder={sync.wechatPush.configured ? '已保存，输入可替换' : '粘贴 PushPlus Token 或 Server酱 SendKey'}
-                        value={wechatTokenInput}
-                        onChange={(e) => setWechatTokenInput(e.target.value)}
+                        placeholder={sync.wechatPush.configured ? 'AppSecret（已保存）' : 'AppSecret（测试号页面的 appsecret）'}
+                        value={wechatForm.appSecret}
+                        onChange={(e) => setWechatForm((prev) => ({ ...prev, appSecret: e.target.value }))}
+                      />
+                      <input
+                        className="input mono"
+                        placeholder={sync.wechatPush.configured ? 'OpenID（已保存）' : 'OpenID（用微信扫码关注测试号后获取）'}
+                        value={wechatForm.openId}
+                        onChange={(e) => setWechatForm((prev) => ({ ...prev, openId: e.target.value }))}
+                      />
+                      <input
+                        className="input mono"
+                        placeholder={sync.wechatPush.configured ? '模板 ID（已保存）' : '模板 ID（新增测试模板后获取）'}
+                        value={wechatForm.templateId}
+                        onChange={(e) => setWechatForm((prev) => ({ ...prev, templateId: e.target.value }))}
                       />
                       <div className="token-actions">
-                        <button className="btn" disabled={!wechatTokenInput.trim()} onClick={() => void handleSaveWechatPush()}>
+                        <button className="btn" disabled={!wechatFormReady} onClick={() => void handleSaveWechatPush()}>
                           {wechatSaved ? '已保存 ✓' : '保存微信推送'}
                         </button>
                         {sync.wechatPush.configured && (
@@ -999,9 +1021,14 @@ export default function App() {
                         )}
                       </div>
                       <div className="setting-desc token-help">
-                        推荐 PushPlus（配置最简单）：微信扫码登录 pushplus.plus → 复制 token → 粘贴到这里（免费，每天 200 条）。
-                        也可用 Server酱：微信扫码登录 sct.ftqq.com 或 sc3.ft07.com → 复制 SendKey（SCT… / sctp…）→ 粘贴到这里（免费版每天 5 条）。
-                        也可以直接粘贴它们的 API 地址，会自动识别。
+                        使用免费的微信公众平台测试号（长期有效、无需认证，配置一次后无需再登录）：
+                        <br />1. 打开 <code>https://mp.weixin.qq.com/debug/cgi-bin/sandbox?t=sandbox/login</code>，用个人微信扫码登录；
+                        <br />2. 复制页面上的 <code>appID</code> 和 <code>appsecret</code>；
+                        <br />3. 用微信扫描页面上的「测试号二维码」关注，在「用户列表」复制你的 <code>openid</code>；
+                        <br />4. 在「模板消息接口」点「新增测试模板」，标题填 <code>Tunwell地址更新</code>，模板内容粘贴：
+                        <code className="template-code">{'{{first.DATA}}\n公网地址：{{keyword1.DATA}}\n局域网地址：{{keyword2.DATA}}\n发送时间：{{keyword3.DATA}}\n{{remark.DATA}}'}</code>
+                        保存后复制模板 ID；
+                        <br />5. 把 4 项填到上面保存，再点下方「立即推送」测试（需先启动隧道）。
                       </div>
                     </div>
                     <div className="setting-row">

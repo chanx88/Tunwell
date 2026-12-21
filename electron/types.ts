@@ -112,6 +112,14 @@ export interface SyncWebhookStatus {
   encryptionAvailable: boolean;
 }
 
+/** 微信推送（微信公众号模板消息）配置 */
+export interface WechatPushConfig {
+  appId: string;
+  appSecret: string;
+  openId: string;
+  templateId: string;
+}
+
 /** 手机备份面板状态（主进程 → 渲染层） */
 /** 公网侧健康探测结果（用于发现隧道被多台机器/多个 connector 分流等异常） */
 export interface SyncPublicCheck {
@@ -139,7 +147,7 @@ export interface SyncState {
   lastPush: SyncPushResult | null;
   /** 飞书机器人 Webhook 配置状态 */
   webhook: SyncWebhookStatus;
-  /** 微信推送（PushPlus / Server酱）配置状态 */
+  /** 微信推送（公众号模板消息）配置状态 */
   wechatPush: SyncWebhookStatus;
   /** 最近一次公网地址探测结果；隧道未运行或尚未完成探测时为 null */
   publicCheck: SyncPublicCheck | null;

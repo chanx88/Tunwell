@@ -1,4 +1,4 @@
-import type { AppConfig, RuntimeState, UpdateState, TokenStatus, SyncState, SyncPushResult } from '../electron/types';
+import type { AppConfig, RuntimeState, UpdateState, TokenStatus, SyncState, SyncPushResult, WechatPushConfig } from '../electron/types';
 
 export interface TunwellApi {
   platform: string;
@@ -23,7 +23,7 @@ export interface TunwellApi {
   openBackupDir: () => Promise<{ ok: boolean; error?: string }>;
   saveWebhook: (url: string) => Promise<{ ok: boolean; encrypted: boolean; error?: string; sync: SyncState }>;
   clearWebhook: () => Promise<SyncState>;
-  saveWechatPush: (token: string) => Promise<{ ok: boolean; encrypted: boolean; error?: string; sync: SyncState }>;
+  saveWechatPush: (cfg: WechatPushConfig) => Promise<{ ok: boolean; encrypted: boolean; error?: string; sync: SyncState }>;
   clearWechatPush: () => Promise<SyncState>;
   pushNow: () => Promise<{ result: SyncPushResult; sync: SyncState }>;
   onSync: (cb: (state: SyncState) => void) => () => void;

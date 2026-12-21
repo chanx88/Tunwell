@@ -13,11 +13,13 @@ import { sanitizeFileName, dateFolder } from '../dist-electron/sync-store';
 import {
   validateFeishuWebhook,
   buildTunnelMessage,
-  normalizeWechatPushToken,
-  validateWechatPushToken,
-  buildWechatPushRequest,
-  parsePushPlusResponse,
-  parseServerChanResponse,
+  validateWechatPushConfig,
+  buildWechatTemplateData,
+  buildWechatTemplateRequest,
+  parseWechatTokenResponse,
+  parseWechatTemplateSendResponse,
+  resetWechatTokenCache,
+  sendWechatPush,
 } from '../dist-electron/notify';
 import { startProxy } from '../dist-electron/proxy';
 import { probePublicSync } from '../dist-electron/public-probe';
@@ -182,57 +184,103 @@ async function upload(
   const msgNamed = buildTunnelMessage({ publicUrl: 'https://tunwell.example.com', lanUrls: [], mode: 'named', now: 0 });
   check(!msgNamed.includes('每次重启隧道都会变化'), '固定域名文案不提示地址变化');
 
-  // 微信推送（个人微信：PushPlus / Server酱）
-  const ppToken = '3cbc5eab19fe512e80677540fbde332a';
-  check(validateWechatPushToken(ppToken) === null, '合法 PushPlus Token 通过校验');
-  check(validateWechatPushToken('SCT264123TabcDEF123456') === null, '合法 Server酱 Turbo SendKey 通过校验');
-  check(validateWechatPushToken('sctp12345tAbCdEf123456') === null, '合法 Server酱³ SendKey 通过校验');
-  check(validateWechatPushToken('') !== null && validateWechatPushToken('abc') !== null, '空或过短的微信推送 Token 被拒绝');
+  // 微信推送（个人微信：公众号模板消息，配置一次长期有效）
+  const wechatCfg = {
+    appId: 'wx1234567890abcdef',
+    appSecret: '0123456789abcdef0123456789abcdef',
+    openId: 'o6_bmjrPTlm6_2sgVt7hMZOPfL2M',
+    templateId: 'abcdEFGH1234567890_-abcdEFGH1234567890',
+  };
+  check(validateWechatPushConfig(wechatCfg) === null, '合法微信模板消息配置通过校验');
+  check(validateWechatPushConfig({ ...wechatCfg, appId: 'bad' }) !== null, 'AppID 格式错误被拒绝');
+  check(validateWechatPushConfig({ ...wechatCfg, appSecret: '' }) !== null, '空 AppSecret 被拒绝');
+  check(validateWechatPushConfig({ ...wechatCfg, openId: 'bad id' }) !== null, 'OpenID 含空格被拒绝');
+  check(validateWechatPushConfig({ ...wechatCfg, templateId: '' }) !== null, '空模板 ID 被拒绝');
+  const tplData = buildWechatTemplateData({
+    publicUrl: 'https://abc-def.trycloudflare.com',
+    lanUrls: ['http://192.168.1.5:9527'],
+    mode: 'quick',
+    now: Date.UTC(2025, 4, 20, 2, 0, 0),
+  });
   check(
-    validateWechatPushToken('https://evil.example.com/send/3cbc5eab19fe512e80677540fbde332a') !== null,
-    '非推送服务域名的地址被拒绝'
+    tplData.first.value.includes('临时地址') &&
+      tplData.keyword1.value === 'https://abc-def.trycloudflare.com' &&
+      tplData.keyword2.value === 'http://192.168.1.5:9527' &&
+      tplData.keyword3.value.length > 0 &&
+      tplData.remark.value.includes('每次重启隧道都会变化'),
+    '模板消息字段包含公网地址、局域网地址、时间与临时地址提示'
+  );
+  const tplNamed = buildWechatTemplateData({ publicUrl: 'https://tunwell.example.com', lanUrls: [], mode: 'named', now: 0 });
+  check(
+    !tplNamed.remark.value.includes('每次重启隧道都会变化') && tplNamed.keyword2.value === '未开启',
+    '固定域名模板文案不提示地址变化'
+  );
+  const tplReq = buildWechatTemplateRequest(wechatCfg, 'ACCESS-TOKEN', tplData);
+  check(
+    tplReq.url === 'https://api.weixin.qq.com/cgi-bin/message/template/send?access_token=ACCESS-TOKEN' &&
+      tplReq.body.includes('"touser":"o6_bmjrPTlm6_2sgVt7hMZOPfL2M"') &&
+      tplReq.body.includes('"template_id":"abcdEFGH1234567890_-abcdEFGH1234567890"') &&
+      tplReq.body.includes('"keyword1":{"value":"https://abc-def.trycloudflare.com"}'),
+    '模板消息请求地址与 JSON 正文正确'
+  );
+  check(parseWechatTokenResponse(200, '{"access_token":"TOK","expires_in":7200}').ok === true, '微信 access_token 响应解析成功');
+  const tokErr = parseWechatTokenResponse(200, '{"errcode":40125,"errmsg":"invalid appsecret"}');
+  check(tokErr.ok === false && !!tokErr.error?.includes('AppSecret'), 'access_token 失败响应带中文提示');
+  check(
+    parseWechatTemplateSendResponse(200, '{"errcode":0,"errmsg":"ok","msgid":123}').ok === true,
+    '模板消息 errcode=0 视为成功'
   );
   check(
-    normalizeWechatPushToken(' https://www.pushplus.plus/send/3cbc5eab19fe512e80677540fbde332a ') === ppToken,
-    '可从 PushPlus API 地址提取 Token'
+    parseWechatTemplateSendResponse(200, '{"errcode":40001,"errmsg":"invalid credential"}').retryable === true,
+    '模板消息 token 失效标记为可重试'
   );
+  const sendErr = parseWechatTemplateSendResponse(200, '{"errcode":43004,"errmsg":"require subscribe"}');
   check(
-    normalizeWechatPushToken('https://sctapi.ftqq.com/SCT264123TabcDEF123456.send') === 'SCT264123TabcDEF123456',
-    '可从 Server酱 Turbo API 地址提取 SendKey'
+    sendErr.ok === false && sendErr.retryable !== true && !!sendErr.error?.includes('关注'),
+    '未关注公众号错误给出中文提示且不重试'
   );
+
+  // mock fetch：验证 access_token 缓存与失效重试
+  resetWechatTokenCache();
+  const calls: { url: string; body?: string }[] = [];
+  let tokenSeq = 0;
+  let expiredOnce = false;
+  let simulateExpired = false;
+  const mockFetch = async (url: string, init?: { body?: string }) => {
+    calls.push({ url, body: init?.body });
+    if (url.includes('/cgi-bin/token')) {
+      tokenSeq += 1;
+      return { status: 200, text: async () => JSON.stringify({ access_token: `TOK${tokenSeq}`, expires_in: 7200 }) };
+    }
+    if (simulateExpired && !expiredOnce) {
+      expiredOnce = true;
+      return { status: 200, text: async () => JSON.stringify({ errcode: 40001, errmsg: 'invalid credential' }) };
+    }
+    return { status: 200, text: async () => JSON.stringify({ errcode: 0, errmsg: 'ok' }) };
+  };
+  const pushOpts = { publicUrl: 'https://abc.trycloudflare.com', lanUrls: [], mode: 'quick' as const, now: 0 };
+  const r1 = await sendWechatPush(wechatCfg, pushOpts, mockFetch);
   check(
-    normalizeWechatPushToken('https://12345.push.ft07.com/send/sctp12345tAbCdEf123456.send') === 'sctp12345tAbCdEf123456',
-    '可从 Server酱³ API 地址提取 SendKey'
+    r1.ok === true && calls.filter((c) => c.url.includes('/cgi-bin/token')).length === 1,
+    '微信模板消息发送成功并获取 access_token'
   );
-  const ppReq = buildWechatPushRequest(ppToken, 'Tunwell 临时地址已更新', msg);
+  const r2 = await sendWechatPush(wechatCfg, pushOpts, mockFetch);
   check(
-    ppReq.ok &&
-      ppReq.request.provider === 'pushplus' &&
-      ppReq.request.url === 'https://www.pushplus.plus/send' &&
-      ppReq.request.body.includes('"template":"txt"') &&
-      ppReq.request.body.includes(ppToken) &&
-      ppReq.request.body.includes('https://abc-def.trycloudflare.com'),
-    'PushPlus 请求地址与 JSON 正文正确'
+    r2.ok === true && calls.filter((c) => c.url.includes('/cgi-bin/token')).length === 1,
+    '再次发送复用缓存的 access_token（无需重复换取）'
   );
-  const scReq = buildWechatPushRequest('SCT264123TabcDEF123456', '标题', '正文\n第二行');
+  resetWechatTokenCache();
+  calls.length = 0;
+  expiredOnce = false;
+  simulateExpired = true;
+  const r3 = await sendWechatPush(wechatCfg, pushOpts, mockFetch);
   check(
-    scReq.ok &&
-      scReq.request.provider === 'serverchan' &&
-      scReq.request.url === 'https://sctapi.ftqq.com/SCT264123TabcDEF123456.send' &&
-      scReq.request.body.includes('desp=') &&
-      scReq.request.body.includes(encodeURIComponent('正文\n第二行')),
-    'Server酱 Turbo 请求地址与表单正文正确'
+    r3.ok === true &&
+      calls.filter((c) => c.url.includes('/cgi-bin/token')).length === 2 &&
+      calls.filter((c) => c.url.includes('/message/template/send')).length === 2,
+    'access_token 失效时自动重新获取并重试发送'
   );
-  const sc3Req = buildWechatPushRequest('sctp12345tAbCdEf123456', '标题', '正文');
-  check(
-    sc3Req.ok && sc3Req.request.url === 'https://12345.push.ft07.com/send/sctp12345tAbCdEf123456.send',
-    'Server酱³ 请求地址按 SendKey 中的 uid 拼接'
-  );
-  check(parsePushPlusResponse(200, '{"code":200,"msg":"请求成功","data":"flow"}').ok === true, 'PushPlus code=200 视为成功');
-  const ppErr = parsePushPlusResponse(200, '{"code":999,"msg":"请求失败","data":"token不存在"}');
-  check(ppErr.ok === false && !!ppErr.error?.includes('token不存在'), 'PushPlus 失败响应带出具体原因');
-  check(parseServerChanResponse(200, '{"code":0,"message":"","data":{"errno":0}}').ok === true, 'Server酱 code=0 视为成功');
-  check(parseServerChanResponse(200, '{"code":40001,"message":"bad sendkey"}').ok === false, 'Server酱 非 0 code 视为失败');
+  resetWechatTokenCache();
 
   const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunwell-sync-'));
   const logs: string[] = [];

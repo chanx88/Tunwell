@@ -960,6 +960,15 @@ select.input {
 .token-help code {
   font-size: 11px;
 }
+.template-code {
+  display: block;
+  margin: 4px 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-soft, rgba(127, 127, 127, 0.08));
+  white-space: pre-wrap;
+  word-break: break-all;
+}
 
 .modal-overlay {
   align-items: center;

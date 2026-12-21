@@ -34,7 +34,7 @@ import {
   feishuStatus,
   buildTunnelMessage,
   sendFeishuText,
-  validateWechatPushToken,
+  validateWechatPushConfig,
   saveWechatPush,
   loadWechatPush,
   clearWechatPush,
@@ -242,23 +242,23 @@ async function pushAddress(trigger: SyncPushResult['trigger']): Promise<SyncPush
     return lastPush;
   };
   const webhook = loadFeishuWebhook();
-  const wechatToken = loadWechatPush();
-  if (!webhook && !wechatToken) return finish(false, '推送失败：尚未配置飞书机器人或微信推送');
+  const wechatCfg = loadWechatPush();
+  if (!webhook && !wechatCfg) return finish(false, '推送失败：尚未配置飞书机器人或微信推送');
   if (!runtime.publicUrl) return finish(false, '推送失败：隧道未运行，暂无公网地址');
   const cfg = loadConfig();
-  const text = buildTunnelMessage({
+  const opts = {
     publicUrl: runtime.publicUrl,
     lanUrls: syncHandle && cfg.syncLan ? lanUrls(syncHandle.port) : [],
     mode: cfg.tunnelMode,
     serverName: os.hostname(),
-  });
-  const title = cfg.tunnelMode === 'named' ? 'Tunwell 固定域名已更新' : 'Tunwell 临时地址已更新';
+  };
+  const text = buildTunnelMessage(opts);
   const jobs: Promise<{ name: string; ok: boolean; error?: string }>[] = [];
   if (webhook) {
     jobs.push(sendFeishuText(webhook, text).then((r) => ({ name: '飞书', ...r })));
   }
-  if (wechatToken) {
-    jobs.push(sendWechatPush(wechatToken, title, text).then((r) => ({ name: '微信', ...r })));
+  if (wechatCfg) {
+    jobs.push(sendWechatPush(wechatCfg, opts).then((r) => ({ name: '微信', ...r })));
   }
   const results = await Promise.all(jobs);
   const ok = results.every((r) => r.ok);
@@ -847,12 +847,12 @@ app.whenReady().then(async () => {
     return syncSnapshot();
   });
 
-  ipcMain.handle('notify:saveWechatPush', (_e, token: string) => {
-    const invalid = validateWechatPushToken(token);
+  ipcMain.handle('notify:saveWechatPush', (_e, cfg: { appId?: string; appSecret?: string; openId?: string; templateId?: string }) => {
+    const invalid = validateWechatPushConfig(cfg);
     if (invalid) return { ok: false, encrypted: false, error: invalid, sync: syncSnapshot() };
-    const res = saveWechatPush(token);
+    const res = saveWechatPush(cfg);
     if (res.ok) {
-      pushLog(`[notify] 微信推送 Token 已保存（${res.encrypted ? '系统加密存储' : 'Base64 混淆存储，系统不支持加密'}）`);
+      pushLog(`[notify] 微信推送配置已保存（${res.encrypted ? '系统加密存储' : 'Base64 混淆存储，系统不支持加密'}）`);
     }
     broadcastSync();
     return { ...res, sync: syncSnapshot() };
@@ -860,7 +860,7 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('notify:clearWechatPush', () => {
     clearWechatPush();
-    pushLog('[notify] 微信推送 Token 已清除');
+    pushLog('[notify] 微信推送配置已清除');
     broadcastSync();
     return syncSnapshot();
   });

@@ -1,7 +1,7 @@
 'use strict';
 
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AppConfig, RuntimeState, UpdateState, TokenStatus, SyncState, SyncPushResult } from './types';
+import type { AppConfig, RuntimeState, UpdateState, TokenStatus, SyncState, SyncPushResult, WechatPushConfig } from './types';
 
 contextBridge.exposeInMainWorld('api', {
   platform: process.platform,
@@ -28,8 +28,8 @@ contextBridge.exposeInMainWorld('api', {
   saveWebhook: (url: string) =>
     ipcRenderer.invoke('notify:saveWebhook', url) as Promise<{ ok: boolean; encrypted: boolean; error?: string; sync: SyncState }>,
   clearWebhook: () => ipcRenderer.invoke('notify:clearWebhook') as Promise<SyncState>,
-  saveWechatPush: (token: string) =>
-    ipcRenderer.invoke('notify:saveWechatPush', token) as Promise<{ ok: boolean; encrypted: boolean; error?: string; sync: SyncState }>,
+  saveWechatPush: (cfg: WechatPushConfig) =>
+    ipcRenderer.invoke('notify:saveWechatPush', cfg) as Promise<{ ok: boolean; encrypted: boolean; error?: string; sync: SyncState }>,
   clearWechatPush: () => ipcRenderer.invoke('notify:clearWechatPush') as Promise<SyncState>,
   pushNow: () => ipcRenderer.invoke('notify:push') as Promise<{ result: SyncPushResult; sync: SyncState }>,
   onSync: (cb: (state: SyncState) => void) => {
