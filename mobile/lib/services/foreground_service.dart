@@ -57,12 +57,12 @@ class ForegroundService {
         await FlutterForegroundTask.requestNotificationPermission();
       }
       if (await FlutterForegroundTask.isRunningService) {
-        await FlutterForegroundTask.updateService(notificationTitle: 'Tunwell 正在备份', notificationText: text);
+        await FlutterForegroundTask.updateService(notificationTitle: '相坞 正在备份', notificationText: text);
       } else {
         await FlutterForegroundTask.startService(
           serviceId: 256,
           serviceTypes: const [ForegroundServiceTypes.dataSync],
-          notificationTitle: 'Tunwell 正在备份',
+          notificationTitle: '相坞 正在备份',
           notificationText: text,
           callback: foregroundTaskCallback,
         );
@@ -81,7 +81,7 @@ class ForegroundService {
     unawaited(() async {
       try {
         if (await FlutterForegroundTask.isRunningService) {
-          await FlutterForegroundTask.updateService(notificationTitle: 'Tunwell 正在备份', notificationText: text);
+          await FlutterForegroundTask.updateService(notificationTitle: '相坞 正在备份', notificationText: text);
         }
       } catch (_) {
         /* ignore */

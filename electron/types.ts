@@ -36,7 +36,7 @@ export interface AppConfig {
   routes: Route[];
   /** 隧道模式：quick 临时域名 / named 固定域名（需 token + hostname） */
   tunnelMode: TunnelMode;
-  /** Named Tunnel 绑定的固定域名，例如 tunwell.example.com */
+  /** Named Tunnel 绑定的固定域名，例如 dockwell.example.com */
   hostname: string;
   /** 是否启用手机备份服务（局域网 / 隧道均可访问） */
   syncEnabled: boolean;

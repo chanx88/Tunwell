@@ -1,6 +1,8 @@
-# Tunwell 手机备份协议（v1）
+# 相坞（Dockwell）手机备份协议（v1）
 
 桌面端 `electron/sync-service.ts` 与 Android 客户端 `mobile/` 之间的 HTTP 协议。服务端为纯 Node HTTP 实现，不依赖 Electron，可用 `scripts/test-sync.ts` 离线验证。
+
+> 品牌已更名为「相坞 · Dockwell」；为兼容已配对设备与旧备份，协议内部标识（`/__tunwell/sync`、`tunwell-sync`、`.tunwell`、`TunwellBackup`、`com.tunwell.*`）保持不变。
 
 ## 访问入口
 
@@ -8,7 +10,7 @@
 | --- | --- | --- |
 | 同一 Wi-Fi 局域网直连 | `http://192.168.1.5:9527` | 同左（备份服务直接监听 9527，开启局域网访问时绑 `0.0.0.0`） |
 | Cloudflare 临时域名（Quick Tunnel） | `https://xxx.trycloudflare.com` | `https://xxx.trycloudflare.com/__tunwell/sync` |
-| 固定域名（Named Tunnel） | `https://tunwell.example.com` | `https://tunwell.example.com/__tunwell/sync` |
+| 固定域名（Named Tunnel） | `https://dockwell.example.com` | `https://dockwell.example.com/__tunwell/sync` |
 
 - 隧道转发到本地代理，代理里有一条内部路由 `/__tunwell/sync` → `http://127.0.0.1:<syncPort>`（`stripPrefix: true`），因最长前缀优先，不会被用户自定义路由覆盖。
 - 备份服务本身也兼容带前缀的路径：即使固定域名的 Public Hostname 直接指向备份服务端口（9527）而不是代理端口（8080），带 `/__tunwell/sync` 前缀的配对、上传等请求同样会被识别。
@@ -195,7 +197,7 @@
 
 | 现象 | 客户端提示 | 常见原因 |
 | --- | --- | --- |
-| 200 且响应体是 HTML | 该地址返回的是网页而不是 Tunwell 备份服务 | 同一个固定域名隧道在其他电脑/容器上还有 `cloudflared` 在线（Cloudflare 会把请求随机转发到那台机器）；或 Public Hostname 没指向本机代理端口 |
+| 200 且响应体是 HTML | 该地址返回的是网页而不是相坞备份服务 | 同一个固定域名隧道在其他电脑/容器上还有 `cloudflared` 在线（Cloudflare 会把请求随机转发到那台机器）；或 Public Hostname 没指向本机代理端口 |
 | 404 `NOT_FOUND` / 纯文本 | 地址路径不正确 / 找不到备份服务接口 | 地址没带 `/__tunwell/sync`（App 会自动补全，手动拼地址时注意） |
 | 502 / 503 / 504 / 530 | 电脑端隧道当前不可用 | 电脑端离线或隧道未启动 |
 | 连接超时 / 网络错误 | 连不上服务器（`NetworkException`） | 断网、地址填错；客户端会改试备用地址 |

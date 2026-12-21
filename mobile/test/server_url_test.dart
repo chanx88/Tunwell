@@ -55,7 +55,7 @@ void main() {
     });
 
     test('从飞书 / 微信推送文案中提取地址', () {
-      const msg = '【Tunwell 手机备份】临时地址已更新\n电脑：OldPC\n公网地址：https://abc-def.trycloudflare.com\n局域网地址：http://192.168.1.5:9527\n\n在手机 Tunwell App 粘贴即可';
+      const msg = '【相坞 手机备份】临时地址已更新\n电脑：OldPC\n公网地址：https://abc-def.trycloudflare.com\n局域网地址：http://192.168.1.5:9527\n\n在手机相坞 App 粘贴即可';
       final url = extractServerUrlFromText(msg);
       expect(url, 'https://abc-def.trycloudflare.com');
       expect(tryNormalizeServerUrl(url!), 'https://abc-def.trycloudflare.com/__tunwell/sync');

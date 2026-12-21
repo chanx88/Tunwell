@@ -164,7 +164,7 @@ class BackupRepository extends ChangeNotifier {
       if (retryAfterReauth) continue;
       break;
     }
-    throw last ?? NetworkException('无法连接到电脑，请检查电脑端 Tunwell 是否在线');
+    throw last ?? NetworkException('无法连接到电脑，请检查电脑端相坞是否在线');
   }
 
   /// 检测电脑端连接状态（设置页「检测连接」/ 首页刷新使用）

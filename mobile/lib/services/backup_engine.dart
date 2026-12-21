@@ -184,7 +184,7 @@ class BackupEngine extends ChangeNotifier {
     try {
       final permission = await PhotoManager.requestPermissionExtend();
       if (!isPermissionGranted(permission)) {
-        _fatalError = '未授权访问相册：请在系统设置中允许 Tunwell 读取照片和视频';
+        _fatalError = '未授权访问相册：请在系统设置中允许相坞读取照片和视频';
         _phase = BackupPhase.error;
         return;
       }

@@ -19,7 +19,7 @@ class PairResult {
   factory PairResult.fromJson(Map<String, dynamic> json) => PairResult(
         deviceId: (json['deviceId'] ?? '').toString(),
         deviceToken: (json['deviceToken'] ?? '').toString(),
-        serverName: (json['serverName'] ?? 'Tunwell 电脑').toString(),
+        serverName: (json['serverName'] ?? '相坞电脑').toString(),
         version: (json['version'] ?? '').toString(),
         chunkSize: (json['chunkSize'] as num?)?.toInt() ?? 8 * 1024 * 1024,
       );

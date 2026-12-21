@@ -77,7 +77,7 @@ class _CleanupPageState extends State<CleanupPage> {
     try {
       final permission = await PhotoManager.requestPermissionExtend();
       if (!isPermissionGranted(permission)) {
-        throw StateError('未授权访问相册：请在系统设置中允许 Tunwell 读取照片和视频');
+        throw StateError('未授权访问相册：请在系统设置中允许相坞读取照片和视频');
       }
       final files = await _repo.fetchAllFiles(onProgress: (loaded, total) {
         if (!mounted) return;

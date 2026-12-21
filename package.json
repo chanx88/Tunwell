@@ -1,12 +1,12 @@
 {
   "name": "tunwell",
-  "productName": "Tunwell",
+  "productName": "Dockwell",
   "version": "0.0.9",
   "private": true,
-  "description": "跨平台（macOS / Windows / Linux）家庭公网服务器：配置内网服务地址，一键返回公网访问地址",
+  "description": "相坞（Dockwell）：把手机照片和视频备份到家里旧电脑的私有云工具，支持局域网直连与 Cloudflare 隧道公网访问",
   "homepage": "https://github.com/dcc123456/Tunwell",
   "author": {
-    "name": "Tunwell",
+    "name": "Dockwell",
     "email": "20180003+dcc123456@users.noreply.github.com"
   },
   "main": "dist-electron/main.js",
@@ -54,7 +54,7 @@
   },
   "build": {
     "appId": "com.tunwell.app",
-    "productName": "Tunwell",
+    "productName": "Dockwell",
     "directories": {
       "output": "release"
     },

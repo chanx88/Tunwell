@@ -50,6 +50,12 @@ const isMac = process.platform === 'darwin';
 const isWin = process.platform === 'win32';
 const isLinux = process.platform === 'linux';
 
+// 品牌已更名为「相坞 · Dockwell」，但内部应用标识与数据目录继续沿用旧名 Tunwell：
+// 1) 用户数据目录（config.json / 已配对设备 / 加密密钥）保持原路径，升级后不丢配对与配置；
+// 2) macOS 钥匙串里的 safeStorage 加密条目按应用名索引，保持旧名才能解密已有的 Tunnel Token 等密钥。
+app.setName('Tunwell');
+app.setPath('userData', path.join(app.getPath('appData'), 'Tunwell'));
+
 let win: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let proxyHandle: { port: number; close: () => void } | null = null;
@@ -286,7 +292,7 @@ function validateConfig(cfg: AppConfig | null | undefined): string | null {
   }
   if (cfg.tunnelMode === 'named') {
     if (!cfg.hostname || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(cfg.hostname)) {
-      return '固定域名隧道需要填写有效的域名（例如 tunwell.example.com）';
+      return '固定域名隧道需要填写有效的域名（例如 dockwell.example.com）';
     }
     if (!loadToken()) {
       return '固定域名隧道需要先在设置中保存 Cloudflare Tunnel Token';
@@ -390,8 +396,8 @@ function linuxAutostartContent() {
   return [
     '[Desktop Entry]',
     'Type=Application',
-    'Name=Tunwell',
-    'Comment=Expose local services via Cloudflare Quick Tunnel',
+    'Name=相坞',
+    'Comment=相坞（Dockwell）：把手机照片和视频备份到家里旧电脑',
     `Exec=${exec}`,
     'Terminal=false',
     'X-GNOME-Autostart-enabled=true',
@@ -482,7 +488,7 @@ function updateTrayMenu() {
   const running = runtime.status === 'running';
   const busy = runtime.status === 'starting' || runtime.status === 'stopping';
 
-  tray.setToolTip(runtime.publicUrl ? `Tunwell · ${runtime.publicUrl}` : `Tunwell · ${STATUS_TEXT[runtime.status] || runtime.status}`);
+  tray.setToolTip(runtime.publicUrl ? `相坞 · ${runtime.publicUrl}` : `相坞 · ${STATUS_TEXT[runtime.status] || runtime.status}`);
 
   const menu = Menu.buildFromTemplate([
     { label: `状态：${STATUS_TEXT[runtime.status] || runtime.status}`, enabled: false },
@@ -498,7 +504,7 @@ function updateTrayMenu() {
       : { label: '检查更新', click: () => { void checkForUpdates(); } },
     { type: 'separator' },
     {
-      label: '退出 Tunwell',
+      label: '退出 相坞',
       click: () => {
         isQuitting = true;
         app.quit();
@@ -562,7 +568,7 @@ async function runPublicProbe(url: string) {
     pushLog(`[sync] ${res.detail}`);
   } else {
     pushLog(`[sync] ${res.detail}`);
-    notify('Tunwell 公网地址异常', '公网地址返回的不是本机 Tunwell 备份服务，请查看应用内提示');
+    notify('相坞 公网地址异常', '公网地址返回的不是本机相坞备份服务，请查看应用内提示');
   }
   broadcastSync();
 }
@@ -628,7 +634,7 @@ async function startFlow(rawConfig: AppConfig): Promise<RuntimeState> {
                 publicUrl: null,
                 proxyPort: null,
               });
-              notify('Tunwell', '隧道已断开，公网地址失效');
+              notify('相坞', '隧道已断开，公网地址失效');
             }
           },
         });
@@ -668,7 +674,7 @@ async function startFlow(rawConfig: AppConfig): Promise<RuntimeState> {
     setRuntime({ status: 'running', publicUrl: tunnel.url, error: null });
     startSleepGuard();
     pushLog(`[tunnel] 公网地址: ${tunnel.url}`);
-    notify('Tunwell 已启动', tunnel.url);
+    notify('相坞 已启动', tunnel.url);
     // 隧道启动成功后自动把新地址推送到飞书 / 微信（失败只记日志，不影响隧道）
     if (cfg.pushOnTunnelStart && (feishuStatus().configured || wechatPushStatus().configured)) {
       void pushAddress('auto');

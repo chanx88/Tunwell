@@ -118,6 +118,14 @@ body {
   letter-spacing: 0.2px;
 }
 
+.brand-en {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.6px;
+  color: var(--muted);
+}
+
 /* Windows / Linux 使用系统原生标题栏，无需给红绿灯留白 */
 [data-platform='win32'] .titlebar,
 [data-platform='linux'] .titlebar {

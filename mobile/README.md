@@ -1,6 +1,8 @@
-# Tunwell 手机备份（Android）
+# 相坞手机备份（Android）
 
-把 Android 相册里的照片和视频备份到家里旧电脑上的 Tunwell 桌面端，解决手机内存不足；也可以随时在手机上浏览电脑端已备份的相册，并把指定文件恢复到手机。
+把 Android 相册里的照片和视频备份到家里旧电脑上的相坞（Dockwell）桌面端，解决手机内存不足；也可以随时在手机上浏览电脑端已备份的相册，并把指定文件恢复到手机。
+
+> 品牌已更名为「相坞 · Dockwell」；为保证覆盖安装与免配对兼容，Android 包名（`com.tunwell.tunwell_mobile`）、原生通道（`tunwell/native`）与协议前缀（`/__tunwell/sync`）保持不变。
 
 - 技术栈：Flutter / Dart（`material_ui`、`photo_manager`、`dio`、`video_player`、`flutter_foreground_task`、`flutter_secure_storage`、`connectivity_plus`）
 - 备份不会自动删原片：备份过程不会删除或修改手机里的照片和视频；如需释放空间，可手动进入「清理已备份原片」勾选删除（见下）

@@ -412,7 +412,7 @@ class _SettingsPageState extends State<SettingsPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Tunwell', style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+                Text('相坞', style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
                 const SizedBox(height: 2),
                 Text(
                   '把手机里的照片和视频备份到家里的旧电脑',
@@ -428,7 +428,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Widget _buildStepsCard(ThemeData theme) {
     final steps = <(IconData, String, String)>[
-      (Icons.computer_rounded, '打开电脑端 Tunwell', '确认「手机备份」显示运行中，并启动隧道'),
+      (Icons.computer_rounded, '打开电脑端相坞', '确认「手机备份」显示运行中，并启动隧道'),
       (Icons.chat_bubble_outline_rounded, '复制电脑地址', '粘贴飞书 / 微信推送里的公网地址，同一 Wi-Fi 也可填局域网地址'),
       (Icons.pin_outlined, '首次配对', '电脑端点「生成配对码」，输入 6 位数字完成首次配对'),
     ];
@@ -681,7 +681,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   Text(error, style: TextStyle(color: theme.colorScheme.onErrorContainer, height: 1.4)),
                   const SizedBox(height: 4),
                   Text(
-                    '请检查电脑端 Tunwell 是否在线、地址是否正确；临时域名变化时在下方更新地址即可，无需重新配对。',
+                    '请检查电脑端相坞是否在线、地址是否正确；临时域名变化时在下方更新地址即可，无需重新配对。',
                     style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onErrorContainer.withValues(alpha: 0.85), height: 1.4),
                   ),
                 ],
@@ -828,7 +828,7 @@ class _SettingsPageState extends State<SettingsPage> {
               contentPadding: EdgeInsets.zero,
               leading: Icon(Icons.battery_saver_rounded, color: theme.colorScheme.primary),
               title: const Text('允许后台稳定运行', style: TextStyle(fontWeight: FontWeight.w600)),
-              subtitle: const Text('关闭对 Tunwell 的电池优化，避免切到后台后上传被暂停'),
+              subtitle: const Text('关闭对相坞的电池优化，避免切到后台后上传被暂停'),
               trailing: TextButton(
                 onPressed: () async {
                   try {

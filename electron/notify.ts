@@ -64,14 +64,14 @@ function formatTime(now?: number): string {
 function buildTunnelMessage(opts: TunnelMessageOptions): string {
   const time = formatTime(opts.now);
   const lines: string[] = [];
-  lines.push(`【Tunwell 手机备份】${opts.mode === 'named' ? '固定域名' : '临时地址'}已更新`);
+  lines.push(`【相坞 手机备份】${opts.mode === 'named' ? '固定域名' : '临时地址'}已更新`);
   if (opts.serverName) lines.push(`电脑：${opts.serverName}`);
   lines.push(`公网地址：${opts.publicUrl}`);
   if (opts.lanUrls.length > 0) {
     lines.push(`局域网地址：${opts.lanUrls[0]}${opts.lanUrls.length > 1 ? ` 等 ${opts.lanUrls.length} 个` : ''}`);
   }
   lines.push('');
-  lines.push('在手机 Tunwell App →「设置」粘贴公网地址即可备份照片和视频。');
+  lines.push('在手机相坞 App →「设置」粘贴公网地址即可备份照片和视频。');
   if (opts.mode !== 'named') {
     lines.push('注意：临时地址每次重启隧道都会变化，收到新消息后请重新粘贴。');
   }
@@ -250,15 +250,15 @@ function parseWechatTokenResponse(
 
 /** 构造模板消息的 data（纯函数）：first / keyword1 公网地址 / keyword2 局域网地址 / keyword3 时间 / remark */
 function buildWechatTemplateData(opts: TunnelMessageOptions): WechatTemplateData {
-  const first = `【Tunwell 手机备份】${opts.mode === 'named' ? '固定域名' : '临时地址'}已更新`;
+  const first = `【相坞 手机备份】${opts.mode === 'named' ? '固定域名' : '临时地址'}已更新`;
   const lan =
     opts.lanUrls.length > 0
       ? `${opts.lanUrls[0]}${opts.lanUrls.length > 1 ? ` 等 ${opts.lanUrls.length} 个` : ''}`
       : '未开启';
   const remark =
     opts.mode === 'named'
-      ? '在手机 Tunwell App →「设置」粘贴公网地址即可备份照片和视频。'
-      : '在手机 Tunwell App →「设置」粘贴公网地址即可备份照片和视频。临时地址每次重启隧道都会变化，收到新消息后请重新粘贴。';
+      ? '在手机相坞 App →「设置」粘贴公网地址即可备份照片和视频。'
+      : '在手机相坞 App →「设置」粘贴公网地址即可备份照片和视频。临时地址每次重启隧道都会变化，收到新消息后请重新粘贴。';
   return {
     first: { value: first },
     keyword1: { value: opts.publicUrl },

@@ -336,10 +336,11 @@ export default function App() {
       <header className="titlebar">
         <div>
           <h1>
-            Tunwell
+            相坞
+            <span className="brand-en">Dockwell</span>
             <span className={`status-dot dot-${status}`} title={`状态：${STATUS_TEXT[status]}`} />
           </h1>
-          <p className="subtitle">把本机服务通过 Cloudflare 隧道暴露到公网</p>
+          <p className="subtitle">把手机里的时光，停靠在家的坞里</p>
         </div>
         <div className="titlebar-right">
           {update.status === 'available' && (
@@ -615,7 +616,7 @@ export default function App() {
                 <div className="setting-text">
                   <div className="setting-title">配对新手机</div>
                   <div className="setting-desc">
-                    首次连接时在手机 Tunwell App「设置」填入上面的服务器地址并输入配对码（5 分钟有效，仅可使用一次）；同一台手机之后无需再配对
+                    首次连接时在手机相坞 App「设置」填入上面的服务器地址并输入配对码（5 分钟有效，仅可使用一次）；同一台手机之后无需再配对
                   </div>
                 </div>
                 <div className="sync-pair-actions">
@@ -812,11 +813,11 @@ export default function App() {
                   <div className="setting-row setting-row-col">
                     <div className="setting-text">
                       <div className="setting-title">固定域名</div>
-                      <div className="setting-desc">已在 Cloudflare 后台绑定到隧道的域名，如 tunwell.example.com</div>
+                      <div className="setting-desc">已在 Cloudflare 后台绑定到隧道的域名，如 dockwell.example.com</div>
                     </div>
                     <input
                       className="input mono"
-                      placeholder="tunwell.example.com"
+                      placeholder="dockwell.example.com"
                       value={config.hostname}
                       disabled={locked}
                       onChange={(e) => setConfig((prev) => ({ ...prev!, hostname: e.target.value }))}
@@ -1025,7 +1026,7 @@ export default function App() {
                         <br />1. 打开 <code>https://mp.weixin.qq.com/debug/cgi-bin/sandbox?t=sandbox/login</code>，用个人微信扫码登录；
                         <br />2. 复制页面上的 <code>appID</code> 和 <code>appsecret</code>；
                         <br />3. 用微信扫描页面上的「测试号二维码」关注，在「用户列表」复制你的 <code>openid</code>；
-                        <br />4. 在「模板消息接口」点「新增测试模板」，标题填 <code>Tunwell地址更新</code>，模板内容粘贴：
+                        <br />4. 在「模板消息接口」点「新增测试模板」，标题填 <code>相坞地址更新</code>，模板内容粘贴：
                         <code className="template-code">{'{{first.DATA}}\n公网地址：{{keyword1.DATA}}\n局域网地址：{{keyword2.DATA}}\n发送时间：{{keyword3.DATA}}\n{{remark.DATA}}'}</code>
                         保存后复制模板 ID；
                         <br />5. 把 4 项填到上面保存，再点下方「立即推送」测试（需先启动隧道）。

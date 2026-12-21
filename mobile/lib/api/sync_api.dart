@@ -50,7 +50,7 @@ SyncException failureForNonJsonResponse({
 }) {
   if (code == 'NOT_FOUND') {
     return EndpointChangedException(
-      '连接失败：服务器地址路径不正确（HTTP 404）。请只填写域名根地址（例如 https://tunwell.example.com），App 会自动补全 /__tunwell/sync',
+      '连接失败：服务器地址路径不正确（HTTP 404）。请只填写域名根地址（例如 https://dockwell.example.com），App 会自动补全 /__tunwell/sync',
     );
   }
   final text = (body ?? '').toLowerCase();
@@ -59,20 +59,20 @@ SyncException failureForNonJsonResponse({
       text.contains('<!doctype');
   if (isHtml) {
     return EndpointChangedException(
-      '连接失败：该地址返回的是网页而不是 Tunwell 备份服务。常见原因：'
+      '连接失败：该地址返回的是网页而不是相坞备份服务。常见原因：'
       '1) 同一个固定域名隧道在其他电脑上还有 cloudflared 在线（Cloudflare 会把请求随机转到那台电脑）；'
       '2) 域名的 Public Hostname 没有指向本机代理端口；'
-      '3) 电脑端 Tunwell 未启动隧道',
+      '3) 电脑端相坞未启动隧道',
     );
   }
   if (status == 404) {
     return EndpointChangedException(
-      '连接失败：服务器上找不到备份服务接口（HTTP 404）。请确认电脑端 Tunwell 已开启「手机备份」，且固定域名的 Public Hostname 指向本机代理端口',
+      '连接失败：服务器上找不到备份服务接口（HTTP 404）。请确认电脑端相坞已开启「手机备份」，且固定域名的 Public Hostname 指向本机代理端口',
     );
   }
   if (status == 502 || status == 503 || status == 504 || status == 530) {
     return EndpointChangedException(
-      '连接失败：电脑端隧道当前不可用（HTTP $status），请确认电脑端 Tunwell 正在运行且隧道已启动',
+      '连接失败：电脑端隧道当前不可用（HTTP $status），请确认电脑端相坞正在运行且隧道已启动',
     );
   }
   return EndpointChangedException(

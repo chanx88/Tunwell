@@ -1,5 +1,5 @@
 name: tunwell_mobile
-description: "Tunwell 手机备份：把 Android 相册里的照片和视频备份到家里旧电脑（Tunwell 桌面端）"
+description: "相坞（Dockwell）手机备份：把 Android 相册里的照片和视频备份到家里旧电脑（相坞桌面端）"
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev

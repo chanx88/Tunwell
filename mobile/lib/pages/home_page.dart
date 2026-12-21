@@ -818,7 +818,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               Text('还没有连接电脑', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
               const SizedBox(height: 8),
               Text(
-                '在设置里填入电脑端 Tunwell 的地址，首次输入一次配对码，之后打开 App 自动连接。备份好的照片和视频会按手机型号显示在这里。',
+                '在设置里填入电脑端相坞的地址，首次输入一次配对码，之后打开 App 自动连接。备份好的照片和视频会按手机型号显示在这里。',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.5),
               ),

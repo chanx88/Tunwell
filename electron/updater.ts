@@ -99,7 +99,7 @@ async function checkForUpdates(): Promise<UpdateState> {
   try {
     const res = await fetch(API_URL, {
       headers: {
-        'User-Agent': 'Tunwell-updater',
+        'User-Agent': 'Dockwell-updater',
         Accept: 'application/vnd.github+json',
       },
       signal: AbortSignal.timeout(15000),
@@ -129,7 +129,7 @@ async function checkForUpdates(): Promise<UpdateState> {
       error: null,
     });
     onLogMessage?.(`[update] 发现新版本 ${latest}，当前版本 ${current}`);
-    notify('Tunwell 有新版本', `发现 ${latest}，点击界面顶部的「立即更新」即可下载安装。`);
+    notify('相坞 有新版本', `发现 ${latest}，点击界面顶部的「立即更新」即可下载安装。`);
   } catch (err: any) {
     setState({ status: 'error', error: `检查更新失败：${err.message}` });
     onLogMessage?.(`[update] 检查失败：${err.message}`);
@@ -151,7 +151,7 @@ async function runDownload(): Promise<UpdateState> {
   // 断点续传：已有字节数 > 0 且临时文件存在时，用 Range 请求追加写入
   const startByte = downloadProgress.bytes;
   const resume = startByte > 0 && fs.existsSync(target);
-  const headers: Record<string, string> = { 'User-Agent': 'Tunwell-updater' };
+  const headers: Record<string, string> = { 'User-Agent': 'Dockwell-updater' };
   if (resume) headers['Range'] = `bytes=${startByte}-`;
   if (!resume) downloadProgress.bytes = 0;
 
@@ -266,13 +266,13 @@ async function launchInstaller(target: string): Promise<void> {
     // NSIS 安装包支持 /S 静默安装；安装前退出自身以释放正在运行的程序文件
     const child = spawn(target, ['/S'], { detached: true, stdio: 'ignore' });
     child.unref();
-    notify('Tunwell 正在更新', '安装完成后请重新打开 Tunwell。');
+    notify('相坞 正在更新', '安装完成后请重新打开相坞。');
     setTimeout(() => app.quit(), 1200);
   } else {
     // macOS 打开 dmg / Linux 打开 AppImage，由系统完成最后的安装步骤
     const result = await shell.openPath(target);
     if (result) throw new Error(`无法打开安装包：${result}`);
-    notify('Tunwell 安装包已就绪', '请在打开的窗口中完成安装，然后重新启动 Tunwell。');
+    notify('相坞 安装包已就绪', '请在打开的窗口中完成安装，然后重新启动相坞。');
   }
 }
 
@@ -286,7 +286,7 @@ async function installUpdate(): Promise<UpdateState> {
   if (state.status === 'downloading' || state.status === 'installing') return state;
 
   // 全新下载：初始化进度与临时文件路径（用 .part 后缀，避免半截文件被误认为安装包）
-  const fileName = decodeURIComponent(state.downloadUrl.split('/').pop() || 'Tunwell-installer');
+  const fileName = decodeURIComponent(state.downloadUrl.split('/').pop() || 'Dockwell-installer');
   const target = path.join(app.getPath('downloads'), `${fileName}.part`);
   safeUnlink(target);
   downloadProgress = { bytes: 0, total: state.downloadSize || 0, target, url: state.downloadUrl };

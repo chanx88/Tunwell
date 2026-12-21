@@ -40,7 +40,7 @@ async function probeOnce(url: string, timeoutMs: number, fetchImpl: typeof fetch
     if (res.ok && json && json.service === 'tunwell-sync') return { ok: true, reason: '' };
     const isHtml = /text\/html/i.test(contentType) || /<html|<!doctype/i.test(text);
     if (isHtml) {
-      return { ok: false, reason: `HTTP ${res.status} 返回了网页而不是 Tunwell 备份服务` };
+      return { ok: false, reason: `HTTP ${res.status} 返回了网页而不是相坞备份服务` };
     }
     if (res.status === 401 || res.status === 404) {
       return { ok: false, reason: `HTTP ${res.status} 未命中 /__tunwell/sync 内部路由` };
@@ -92,7 +92,7 @@ export async function probePublicSync(opts: ProbeOptions): Promise<SyncPublicChe
       checkedAt,
       okCount,
       total: times,
-      detail: `公网地址暂时无法访问 Tunwell 备份服务（${reason}）。请确认电脑端隧道已启动；固定域名需确认 Public Hostname 指向本机代理端口`,
+      detail: `公网地址暂时无法访问相坞备份服务（${reason}）。请确认电脑端隧道已启动；固定域名需确认 Public Hostname 指向本机代理端口`,
     };
   }
   return {
@@ -101,8 +101,8 @@ export async function probePublicSync(opts: ProbeOptions): Promise<SyncPublicChe
     okCount,
     total: times,
     detail:
-      `公网地址检测异常：${times} 次探测中只有 ${okCount} 次连到本机 Tunwell（${reason}）。` +
+      `公网地址检测异常：${times} 次探测中只有 ${okCount} 次连到本机相坞（${reason}）。` +
       '同一个固定域名隧道很可能在其他电脑/容器上还有 cloudflared 在线，Cloudflare 会把请求随机转发到那台机器；' +
-      '请停掉那台机器上的 cloudflared，或为 Tunwell 单独创建一个隧道/子域名',
+      '请停掉那台机器上的 cloudflared，或为相坞单独创建一个隧道/子域名',
   };
 }
