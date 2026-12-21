@@ -553,6 +553,28 @@ async function startSyncService(opts: SyncServiceOptions): Promise<SyncServiceHa
     }
   }
 
+  function sendCompleteOk(res: http.ServerResponse, entry: SyncFileInfo, existed: boolean): void {
+    sendJson(res, 200, {
+      verified: true,
+      existed,
+      fileId: entry.id,
+      name: entry.name,
+      relPath: entry.relPath,
+      size: entry.size,
+      sha256: entry.sha256,
+      backedUpAt: entry.backedUpAt,
+    });
+  }
+
+  /** 临时文件已被并发的另一次 complete 收走时，按 sha256 幂等返回 */
+  async function completeFallback(res: http.ServerResponse, session: UploadSession): Promise<boolean> {
+    const existing = store.findBySha(session.sha256);
+    if (!existing) return false;
+    await removeSession(session);
+    sendCompleteOk(res, existing, true);
+    return true;
+  }
+
   async function handleComplete(
     req: http.IncomingMessage,
     res: http.ServerResponse,
@@ -572,51 +594,61 @@ async function startSyncService(opts: SyncServiceOptions): Promise<SyncServiceHa
       });
       return;
     }
-    const partPath = partPathOf(session.id);
-    let stat: fs.Stats;
+    session.busy = true;
     try {
-      stat = await fs.promises.stat(partPath);
-    } catch {
+      const partPath = partPathOf(session.id);
+      let stat: fs.Stats;
+      try {
+        stat = await fs.promises.stat(partPath);
+      } catch {
+        if (await completeFallback(res, session)) return;
+        await removeSession(session);
+        sendJson(res, 409, { error: '临时文件丢失，请重新上传', code: 'INCOMPLETE', received: 0, size: session.size });
+        return;
+      }
+      if (stat.size !== session.size) {
+        sendJson(res, 409, { error: '临时文件长度不一致，请重新上传', code: 'INCOMPLETE', received: 0, size: session.size });
+        return;
+      }
+      let digest: string;
+      try {
+        digest = await sha256File(partPath);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT' && (await completeFallback(res, session))) return;
+        throw err;
+      }
+      if (digest !== session.sha256) {
+        await removeSession(session);
+        onLog(`[sync] 校验失败 ${session.name}: 期望 ${session.sha256.slice(0, 8)} 实际 ${digest.slice(0, 8)}`);
+        sendJson(res, 409, { error: '文件校验失败（SHA-256 不一致），请重新上传', code: 'CHECKSUM_MISMATCH' });
+        return;
+      }
+      let finalized: { existed: boolean; entry: SyncFileInfo };
+      try {
+        finalized = await store.finalize(partPath, {
+          sha256: session.sha256,
+          size: session.size,
+          name: session.name,
+          mime: session.mime,
+          mtime: session.mtime,
+          deviceId: session.deviceId,
+          deviceName: session.deviceName,
+        });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT' && (await completeFallback(res, session))) return;
+        throw err;
+      }
+      const { existed, entry } = finalized;
       await removeSession(session);
-      sendJson(res, 409, { error: '临时文件丢失，请重新上传', code: 'INCOMPLETE', received: 0, size: session.size });
-      return;
+      if (!existed) {
+        onLog(`[sync] 已备份 ${entry.relPath} (${(entry.size / 1024 / 1024).toFixed(2)} MB)`);
+        onFileUploaded(entry);
+      }
+      onChange();
+      sendCompleteOk(res, entry, existed);
+    } finally {
+      session.busy = false;
     }
-    if (stat.size !== session.size) {
-      sendJson(res, 409, { error: '临时文件长度不一致，请重新上传', code: 'INCOMPLETE', received: 0, size: session.size });
-      return;
-    }
-    const digest = await sha256File(partPath);
-    if (digest !== session.sha256) {
-      await removeSession(session);
-      onLog(`[sync] 校验失败 ${session.name}: 期望 ${session.sha256.slice(0, 8)} 实际 ${digest.slice(0, 8)}`);
-      sendJson(res, 409, { error: '文件校验失败（SHA-256 不一致），请重新上传', code: 'CHECKSUM_MISMATCH' });
-      return;
-    }
-    const { existed, entry } = await store.finalize(partPath, {
-      sha256: session.sha256,
-      size: session.size,
-      name: session.name,
-      mime: session.mime,
-      mtime: session.mtime,
-      deviceId: session.deviceId,
-      deviceName: session.deviceName,
-    });
-    await removeSession(session);
-    if (!existed) {
-      onLog(`[sync] 已备份 ${entry.relPath} (${(entry.size / 1024 / 1024).toFixed(2)} MB)`);
-      onFileUploaded(entry);
-    }
-    onChange();
-    sendJson(res, 200, {
-      verified: true,
-      existed,
-      fileId: entry.id,
-      name: entry.name,
-      relPath: entry.relPath,
-      size: entry.size,
-      sha256: entry.sha256,
-      backedUpAt: entry.backedUpAt,
-    });
   }
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -702,7 +734,19 @@ async function startSyncService(opts: SyncServiceOptions): Promise<SyncServiceHa
     if (m && method === 'POST') {
       const session = sessions.get(m[1]);
       if (!session || session.deviceId !== device.id) {
-        await drain(req);
+        // 会话可能已因上一次 complete 成功而被清理（例如响应丢失后的重试）：按 sha256 幂等返回
+        let body: any = null;
+        try {
+          body = await readJsonBody(req);
+        } catch {
+          /* 请求体非法时按会话不存在处理 */
+        }
+        const sha = typeof body?.sha256 === 'string' ? body.sha256.toLowerCase() : '';
+        const existing = /^[0-9a-f]{64}$/.test(sha) ? store.findBySha(sha) : null;
+        if (existing) {
+          sendCompleteOk(res, existing, true);
+          return;
+        }
         sendJson(res, 404, { error: '上传会话不存在或已过期', code: 'SESSION_NOT_FOUND' });
         return;
       }

@@ -83,6 +83,8 @@
   "relPath": "2025/05/IMG_0001.jpg", "size": 12345, "sha256": "…", "backedUpAt": 1700000000000 }
 ```
 
+- 幂等：同一文件重复 `complete`（例如响应丢失后重试，此时会话已清理）会按请求体里的 `sha256` 命中已有文件，返回 `200 { "verified": true, "existed": true, … }`；同一会话正在完成时并发请求返回 `409 { "code": "BUSY" }`，客户端会稍后重试。
+
 ### `DELETE /api/upload/:sid`（鉴权）
 
 取消会话并清理临时文件。

@@ -45,6 +45,9 @@ class SettingsStore extends ChangeNotifier {
     }
     final s = AppSettings(
       primaryUrl: prefs.getString('primary_url') ?? '',
+      backupScope: BackupScope.parse(prefs.getString('backup_scope')),
+      selectedAlbumIds: _readStringList(prefs, 'selected_album_ids'),
+      selectedAssetIds: _readStringList(prefs, 'selected_asset_ids'),
       fallbackUrl: prefs.getString('fallback_url') ?? '',
       deviceToken: token,
       deviceId: prefs.getString('device_id') ?? '',
@@ -58,6 +61,18 @@ class SettingsStore extends ChangeNotifier {
       backedUp: backedUp,
     );
     return SettingsStore._(prefs, secure, s);
+  }
+
+  static List<String> _readStringList(SharedPreferences prefs, String key) {
+    try {
+      final raw = prefs.getString(key);
+      if (raw == null || raw.isEmpty) return <String>[];
+      final decoded = jsonDecode(raw);
+      if (decoded is List) return decoded.map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
+    } catch (_) {
+      /* 选择记录损坏时视为未勾选 */
+    }
+    return <String>[];
   }
 
   Future<void> update(AppSettings next) async {
@@ -79,6 +94,9 @@ class SettingsStore extends ChangeNotifier {
     await _prefs.setBool('wifi_only', s.wifiOnly);
     await _prefs.setBool('charging_only', s.chargingOnly);
     await _prefs.setInt('last_backup_at', s.lastBackupAt);
+    await _prefs.setString('backup_scope', s.backupScope.wire);
+    await _prefs.setString('selected_album_ids', jsonEncode(s.selectedAlbumIds));
+    await _prefs.setString('selected_asset_ids', jsonEncode(s.selectedAssetIds));
     await _prefs.setString('backed_up', jsonEncode(s.backedUp));
     if (tokenChanged) {
       if (s.deviceToken.isEmpty) {

@@ -11,6 +11,7 @@ import '../services/backup_engine.dart';
 import '../services/native_bridge.dart';
 import '../services/settings_store.dart';
 import 'connect_page.dart';
+import 'select_page.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.store});
@@ -178,6 +179,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           return;
         }
       }
+      if (s.onlySelected && !s.hasSelection) {
+        if (mounted) setState(() => _autoHint = '请先在「备份范围」里勾选要备份的文件');
+        return;
+      }
       if (mounted) setState(() => _autoHint = null);
       await _engine.start(manual: false);
     } finally {
@@ -194,8 +199,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       await _requestPermission();
       if (!_photoPermission) return;
     }
+    final s = store.settings;
+    if (s.onlySelected && !s.hasSelection) {
+      _snack('请先勾选要备份的文件');
+      await _openSelect();
+      return;
+    }
     setState(() => _autoHint = null);
     await _engine.start(manual: true);
+  }
+
+  void _snack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _openSelect() async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => SelectPage(store: store)));
+    if (!mounted) return;
+    setState(() => _autoHint = null);
+    unawaited(_maybeAutoStart());
   }
 
   Future<void> _openConnect() async {
@@ -419,6 +442,34 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            Row(
+              children: [
+                Icon(Icons.filter_list, size: 20, color: theme.colorScheme.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('备份范围', style: theme.textTheme.titleSmall),
+                      const SizedBox(height: 2),
+                      Text(
+                        s.onlySelected
+                            ? (s.hasSelection
+                                ? '仅勾选的内容：${s.selectedAlbumIds.length} 个相册 · ${s.selectedAssetIds.length} 个文件'
+                                : '仅勾选的内容：尚未勾选')
+                            : '全部照片和视频（已备份的自动跳过）',
+                        style: muted,
+                      ),
+                    ],
+                  ),
+                ),
+                TextButton(
+                  onPressed: busy ? null : _openSelect,
+                  child: Text(s.onlySelected ? '修改' : '选择'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
             if (!busy)
               SizedBox(
                 height: 48,

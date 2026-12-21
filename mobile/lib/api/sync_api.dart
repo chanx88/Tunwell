@@ -333,19 +333,26 @@ class SyncApi {
   }
 
   Future<CompleteResult> complete(String sessionId, String sha256) async {
-    try {
-      final json = await _request(
-        'POST',
-        '/api/upload/$sessionId/complete',
-        body: {'sha256': sha256},
-        headers: {'Content-Type': Headers.jsonContentType},
-      );
-      return CompleteResult.fromJson(json);
-    } on SyncException catch (e) {
-      if (e.code == 'INCOMPLETE' && e.status == 409) {
-        throw IncompleteException(e.received ?? 0, e.message);
+    for (var attempt = 1; ; attempt++) {
+      try {
+        final json = await _request(
+          'POST',
+          '/api/upload/$sessionId/complete',
+          body: {'sha256': sha256},
+          headers: {'Content-Type': Headers.jsonContentType},
+        );
+        return CompleteResult.fromJson(json);
+      } on SyncException catch (e) {
+        if (e.code == 'INCOMPLETE' && e.status == 409) {
+          throw IncompleteException(e.received ?? 0, e.message);
+        }
+        // 同一文件有分片/完成请求正在处理，稍等重试（服务端会幂等返回）
+        if (e.code == 'BUSY' && attempt < 6) {
+          await Future<void>.delayed(Duration(milliseconds: 300 * attempt));
+          continue;
+        }
+        rethrow;
       }
-      rethrow;
     }
   }
 

@@ -239,6 +239,13 @@ async function upload(
     check(!fs.existsSync(path.join(backupDir, '.tunwell', 'uploads', `${sidA}.part`)), '完成后临时分片文件被清理');
     check(uploaded.length === 1, 'onFileUploaded 回调触发一次');
 
+    // 响应丢失后的重试：会话已清理，但按 sha256 幂等返回成功，不重复回调、不报错
+    r = await req(port, 'POST', `/api/upload/${sidA}/complete`, { token, body: { sha256: shaA } });
+    check(r.status === 200 && r.json.verified === true && r.json.existed === true, '已完成文件重复 complete 幂等返回 existed=true');
+    check(uploaded.length === 1, '幂等 complete 不重复触发 onFileUploaded');
+    r = await req(port, 'POST', `/api/upload/${sidA}/complete`, { token, body: { sha256: 'f'.repeat(64) } });
+    check(r.status === 404 && r.json.code === 'SESSION_NOT_FOUND', '会话不存在且 sha256 未命中时仍返回 404');
+
     r = await req(port, 'POST', '/api/upload/init', { token, body: { sha256: shaA, size: fileA.length, name: 'IMG_0001.jpg' } });
     check(r.status === 200 && r.json.existed === true && r.json.file.relPath.endsWith('IMG_0001.jpg'), '相同内容再次 init 直接命中已有文件（秒传去重）');
 

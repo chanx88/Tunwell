@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:photo_manager/photo_manager.dart';
 
 import '../api/sync_api.dart';
+import '../models.dart';
 import 'foreground_service.dart';
 import 'settings_store.dart';
 
@@ -170,7 +171,7 @@ class BackupEngine extends ChangeNotifier {
     _currentFileSize = 0;
     _speedBps = 0;
     _bytesSinceSpeed = 0;
-    _stage = '扫描相册';
+    _stage = settings.onlySelected ? '读取勾选的文件' : '扫描相册';
     _lastSpeedAt = DateTime.now();
     _phase = BackupPhase.scanning;
     notifyListeners();
@@ -184,22 +185,20 @@ class BackupEngine extends ChangeNotifier {
         return;
       }
 
-      final paths = await PhotoManager.getAssetPathList(onlyAll: true, type: RequestType.common);
-      if (paths.isEmpty) {
-        _notice = '相册里还没有照片或视频';
-        _phase = BackupPhase.done;
-        return;
-      }
-      final all = paths.first;
-      final assetTotal = await all.assetCountAsync;
       final pending = <AssetEntity>[];
-      const pageSize = 200;
-      for (var page = 0; page * pageSize < assetTotal; page++) {
-        if (_cancelled) break;
-        final batch = await all.getAssetListPaged(page: page, size: pageSize);
-        if (batch.isEmpty) break;
-        for (final asset in batch) {
-          if (asset.type != AssetType.image && asset.type != AssetType.video) continue;
+      if (settings.onlySelected) {
+        if (!settings.hasSelection) {
+          _notice = '还没有勾选要备份的内容：请点击「备份范围」勾选文件后再开始';
+          _phase = BackupPhase.done;
+          return;
+        }
+        final selected = await _collectSelectedAssets(settings);
+        if (_cancelled) {
+          _phase = BackupPhase.idle;
+          _notice = '已停止备份';
+          return;
+        }
+        for (final asset in selected) {
           _totalCount++;
           if (settings.backedUp.containsKey(assetKey(asset))) {
             _skippedLocalCount++;
@@ -209,6 +208,32 @@ class BackupEngine extends ChangeNotifier {
           }
         }
         notifyListeners();
+      } else {
+        final paths = await PhotoManager.getAssetPathList(onlyAll: true, type: RequestType.common);
+        if (paths.isEmpty) {
+          _notice = '相册里还没有照片或视频';
+          _phase = BackupPhase.done;
+          return;
+        }
+        final all = paths.first;
+        final assetTotal = await all.assetCountAsync;
+        const pageSize = 200;
+        for (var page = 0; page * pageSize < assetTotal; page++) {
+          if (_cancelled) break;
+          final batch = await all.getAssetListPaged(page: page, size: pageSize);
+          if (batch.isEmpty) break;
+          for (final asset in batch) {
+            if (asset.type != AssetType.image && asset.type != AssetType.video) continue;
+            _totalCount++;
+            if (settings.backedUp.containsKey(assetKey(asset))) {
+              _skippedLocalCount++;
+              _doneCount++;
+            } else {
+              pending.add(asset);
+            }
+          }
+          notifyListeners();
+        }
       }
 
       if (_cancelled) {
@@ -217,7 +242,7 @@ class BackupEngine extends ChangeNotifier {
         return;
       }
       if (pending.isEmpty) {
-        _notice = '所有照片和视频都已备份，无需上传';
+        _notice = settings.onlySelected ? '勾选的内容都已备份，无需上传' : '所有照片和视频都已备份，无需上传';
         await store.update(store.settings.copyWith(lastBackupAt: DateTime.now().millisecondsSinceEpoch));
         _phase = BackupPhase.done;
         return;
@@ -269,6 +294,56 @@ class BackupEngine extends ChangeNotifier {
       _stage = '';
       notifyListeners();
     }
+  }
+
+  /// 汇总勾选的相册与单个文件（按 assetId 去重，按修改时间倒序）
+  Future<List<AssetEntity>> _collectSelectedAssets(AppSettings settings) async {
+    final byId = <String, AssetEntity>{};
+
+    // 1) 勾选的单个文件：分批并发查询，已删除的文件会被跳过
+    const batchSize = 20;
+    for (var i = 0; i < settings.selectedAssetIds.length; i += batchSize) {
+      if (_cancelled) break;
+      final ids = settings.selectedAssetIds.skip(i).take(batchSize);
+      final batch = await Future.wait(ids.map((id) async {
+        try {
+          return await AssetEntity.fromId(id);
+        } catch (_) {
+          return null;
+        }
+      }));
+      for (final a in batch) {
+        if (a != null) byId[a.id] = a;
+      }
+      notifyListeners();
+    }
+
+    // 2) 勾选的相册：整本相册（包括之后新增的文件）
+    for (final albumId in settings.selectedAlbumIds) {
+      if (_cancelled) break;
+      try {
+        final album = await AssetPathEntity.fromId(albumId);
+        final count = await album.assetCountAsync;
+        const pageSize = 200;
+        for (var page = 0; page * pageSize < count; page++) {
+          if (_cancelled) break;
+          final batch = await album.getAssetListPaged(page: page, size: pageSize);
+          if (batch.isEmpty) break;
+          for (final a in batch) {
+            byId[a.id] = a;
+          }
+        }
+      } catch (_) {
+        /* 相册可能已被删除，忽略 */
+      }
+      notifyListeners();
+    }
+
+    final list = byId.values
+        .where((a) => a.type == AssetType.image || a.type == AssetType.video)
+        .toList()
+      ..sort((a, b) => b.modifiedDateTime.compareTo(a.modifiedDateTime));
+    return list;
   }
 
   Future<void> _processAsset(AssetEntity asset) async {
