@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:photo_manager/photo_manager.dart';
 
@@ -29,6 +30,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _photoPermission = true;
   String? _autoHint;
   bool _autoChecking = false;
+  bool _ignoringBattery = true;
 
   SettingsStore get store => widget.store;
 
@@ -47,6 +49,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _init() async {
     await _refreshPermission();
+    unawaited(_checkBattery());
     await _refreshServer();
     _connSub = Connectivity().onConnectivityChanged.listen((results) {
       if (!mounted) return;
@@ -69,6 +72,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_refreshPermission());
+      unawaited(_checkBattery());
       unawaited(_refreshServer());
       unawaited(_maybeAutoStart());
     }
@@ -76,6 +80,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   bool _isWifi(List<ConnectivityResult> results) =>
       results.contains(ConnectivityResult.wifi) || results.contains(ConnectivityResult.ethernet);
+
+  /// 是否已忽略电池优化（未忽略时系统可能在后台冻结上传）
+  Future<void> _checkBattery() async {
+    try {
+      final ok = await FlutterForegroundTask.isIgnoringBatteryOptimizations;
+      if (mounted) setState(() => _ignoringBattery = ok);
+    } catch (_) {
+      /* ignore */
+    }
+  }
 
   Future<void> _refreshPermission() async {
     try {
@@ -552,6 +566,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             value: s.chargingOnly,
             onChanged: (v) => store.update(store.settings.copyWith(chargingOnly: v)),
           ),
+          if (!_ignoringBattery) ...[
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.battery_alert_outlined),
+              title: const Text('允许后台稳定运行'),
+              subtitle: const Text('系统可能限制后台耗电，导致切到后台后上传被暂停；建议关闭对 Tunwell 的电池优化'),
+              trailing: TextButton(
+                onPressed: () async {
+                  try {
+                    await FlutterForegroundTask.requestIgnoreBatteryOptimization();
+                  } catch (_) {
+                    /* 部分系统不支持该弹窗，忽略 */
+                  }
+                },
+                child: const Text('去设置'),
+              ),
+            ),
+          ],
           if (_autoHint != null)
             Container(
               width: double.infinity,
