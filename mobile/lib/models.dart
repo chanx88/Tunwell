@@ -249,17 +249,15 @@ List<ModelGroup> groupSourcesByModel(List<DeviceSource> sources) {
   return list;
 }
 
-/// 备份范围：all = 全部照片和视频；selected = 仅勾选的相册/文件
-enum BackupScope {
-  all('all'),
-  selected('selected');
+/// 本次手动备份的选择结果（不持久化）：all = 备份手机里全部照片和视频；selected = 只备份勾选的文件
+class BackupPick {
+  const BackupPick.all() : assetIds = null;
+  const BackupPick.selected(Set<String> ids) : assetIds = ids;
 
-  const BackupScope(this.wire);
+  /// null 表示全部；非 null 为勾选的文件 assetId 集合
+  final Set<String>? assetIds;
 
-  /// 持久化到 SharedPreferences 的字符串值
-  final String wire;
-
-  static BackupScope parse(String? raw) => raw == 'selected' ? BackupScope.selected : BackupScope.all;
+  bool get all => assetIds == null;
 }
 
 /// 应用设置（非密钥部分存 SharedPreferences，Token 存系统安全存储）
@@ -278,13 +276,8 @@ class AppSettings {
     this.wifiOnly = true,
     this.chargingOnly = false,
     this.lastBackupAt = 0,
-    this.backupScope = BackupScope.all,
-    List<String>? selectedAlbumIds,
-    List<String>? selectedAssetIds,
     Map<String, int>? backedUp,
-  })  : selectedAlbumIds = selectedAlbumIds ?? <String>[],
-        selectedAssetIds = selectedAssetIds ?? <String>[],
-        backedUp = backedUp ?? <String, int>{};
+  }) : backedUp = backedUp ?? <String, int>{};
 
   final String primaryUrl;
   final String fallbackUrl;
@@ -304,23 +297,10 @@ class AppSettings {
   final bool chargingOnly;
   final int lastBackupAt;
 
-  /// 备份范围：全部 / 仅勾选
-  final BackupScope backupScope;
-
-  /// 勾选的相册 ID（整本相册备份，之后新增的文件也会自动备份）
-  final List<String> selectedAlbumIds;
-
-  /// 勾选的单个文件（assetId）
-  final List<String> selectedAssetIds;
-
   /// 本地已备份记录：key = `${assetId}:${modifiedMillis}`，value = 备份完成时间
   final Map<String, int> backedUp;
 
   bool get paired => deviceToken.isNotEmpty && primaryUrl.isNotEmpty;
-
-  bool get onlySelected => backupScope == BackupScope.selected;
-
-  bool get hasSelection => selectedAlbumIds.isNotEmpty || selectedAssetIds.isNotEmpty;
 
   AppSettings copyWith({
     String? primaryUrl,
@@ -336,9 +316,6 @@ class AppSettings {
     bool? wifiOnly,
     bool? chargingOnly,
     int? lastBackupAt,
-    BackupScope? backupScope,
-    List<String>? selectedAlbumIds,
-    List<String>? selectedAssetIds,
     Map<String, int>? backedUp,
   }) {
     return AppSettings(
@@ -355,9 +332,6 @@ class AppSettings {
       wifiOnly: wifiOnly ?? this.wifiOnly,
       chargingOnly: chargingOnly ?? this.chargingOnly,
       lastBackupAt: lastBackupAt ?? this.lastBackupAt,
-      backupScope: backupScope ?? this.backupScope,
-      selectedAlbumIds: selectedAlbumIds ?? this.selectedAlbumIds,
-      selectedAssetIds: selectedAssetIds ?? this.selectedAssetIds,
       backedUp: backedUp ?? this.backedUp,
     );
   }

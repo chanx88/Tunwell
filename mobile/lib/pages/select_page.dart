@@ -8,7 +8,8 @@ import '../models.dart';
 import '../services/backup_engine.dart';
 import '../services/settings_store.dart';
 
-/// 备份范围页：选择「备份全部」或「只备份勾选的内容」（按文件 / 按相册）
+/// 选择要备份的文件：每次点「备份」时先在这里勾选照片/视频（或直接备份全部），
+/// 结果通过 [BackupPick] 返回给首页/设置页立即开始备份，不再保存「备份范围」设置。
 class SelectPage extends StatefulWidget {
   const SelectPage({super.key, required this.store});
 
@@ -28,11 +29,8 @@ class _AlbumItem {
 class _SelectPageState extends State<SelectPage> {
   static const _pageSize = 90;
 
-  late bool _onlySelected;
-  late final Set<String> _albumIds;
-  late final Set<String> _assetIds;
+  final Set<String> _assetIds = {};
 
-  int _tab = 0; // 0 按文件，1 按相册
   bool _initDone = false;
   String? _error;
 
@@ -51,16 +49,14 @@ class _SelectPageState extends State<SelectPage> {
   @override
   void initState() {
     super.initState();
-    final s = store.settings;
-    _onlySelected = s.onlySelected;
-    _albumIds = s.selectedAlbumIds.toSet();
-    _assetIds = s.selectedAssetIds.toSet();
     unawaited(_init());
   }
 
   void _snack(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(msg)));
   }
 
   Future<void> _init() async {
@@ -168,17 +164,7 @@ class _SelectPageState extends State<SelectPage> {
     await _reloadAssets();
   }
 
-  bool _isAssetSelected(AssetEntity asset) {
-    if (_assetIds.contains(asset.id)) return true;
-    if (_filterAlbumId.isNotEmpty && _albumIds.contains(_filterAlbumId)) return true;
-    return false;
-  }
-
   void _toggleAsset(AssetEntity asset) {
-    if (_filterAlbumId.isNotEmpty && _albumIds.contains(_filterAlbumId)) {
-      _snack('该相册已整本勾选，如需逐个调整请先点「清空」或到「按相册勾选」取消');
-      return;
-    }
     setState(() {
       if (_assetIds.contains(asset.id)) {
         _assetIds.remove(asset.id);
@@ -188,23 +174,18 @@ class _SelectPageState extends State<SelectPage> {
     });
   }
 
+  /// 勾选当前筛选下的全部文件（「全部相册」时分页遍历整个相册库）
   Future<void> _selectAllCurrent() async {
     if (_busySelectAll) return;
-    if (_filterAlbumId.isNotEmpty) {
-      final name = _albums.where((e) => e.album.id == _filterAlbumId).map((e) => e.album.name).firstOrNull ?? '相册';
-      setState(() => _albumIds.add(_filterAlbumId));
-      _snack('已勾选相册「$name」，相册里现有和以后新增的文件都会备份');
-      return;
-    }
     setState(() => _busySelectAll = true);
     try {
       final ids = <String>{..._assetIds};
       var page = 0;
       while (true) {
-        final batch = await PhotoManager.getAssetListPaged(page: page, pageCount: 200);
+        final batch = await _fetchPage(page);
         if (batch.isEmpty) break;
         for (final a in batch) {
-          if (a.type == AssetType.image || a.type == AssetType.video) ids.add(a.id);
+          ids.add(a.id);
         }
         page += 1;
         if (page > 500) break; // 防御：极端数量上限
@@ -216,7 +197,7 @@ class _SelectPageState extends State<SelectPage> {
           ..addAll(ids);
         _busySelectAll = false;
       });
-      _snack('已勾选全部 ${ids.length} 个文件');
+      _snack('已全选 ${ids.length} 个文件');
     } catch (_) {
       if (mounted) setState(() => _busySelectAll = false);
     }
@@ -225,107 +206,58 @@ class _SelectPageState extends State<SelectPage> {
   void _clearCurrent() {
     setState(() {
       if (_filterAlbumId.isNotEmpty) {
-        _albumIds.remove(_filterAlbumId);
         for (final a in _assets) {
           _assetIds.remove(a.id);
         }
       } else {
         _assetIds.clear();
-        _albumIds.clear();
       }
     });
   }
 
-  Future<void> _save() async {
-    if (_onlySelected && _albumIds.isEmpty && _assetIds.isEmpty) {
-      _snack('请先勾选至少一个相册或文件，或关闭「只备份勾选的内容」');
+  void _backupAll() {
+    Navigator.of(context).pop(const BackupPick.all());
+  }
+
+  void _backupSelected() {
+    if (_assetIds.isEmpty) {
+      _snack('请先勾选要备份的文件，或点「备份全部」');
       return;
     }
-    await store.update(store.settings.copyWith(
-      backupScope: _onlySelected ? BackupScope.selected : BackupScope.all,
-      selectedAlbumIds: _albumIds.toList(),
-      selectedAssetIds: _assetIds.toList(),
-    ));
-    if (!mounted) return;
-    Navigator.of(context).pop(true);
+    Navigator.of(context).pop(BackupPick.selected(Set<String>.of(_assetIds)));
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final backedUp = store.settings.backedUp;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('备份范围'),
+        title: const Text('选择要备份的文件'),
         actions: [
-          if (_onlySelected && _initDone && _error == null && _tab == 0)
+          if (_initDone && _error == null)
             TextButton(
               onPressed: _busySelectAll ? null : _selectAllCurrent,
-              child: const Text('全选当前'),
+              child: const Text('全选'),
             ),
         ],
       ),
       body: Column(
         children: [
           if (_busySelectAll) const LinearProgressIndicator(minHeight: 2),
-          SwitchListTile(
-            title: const Text('只备份勾选的内容'),
-            subtitle: Text(
-              _onlySelected
-                  ? '只备份下方勾选的相册和文件；未勾选的照片和视频不会上传'
-                  : '关闭时备份手机里全部照片和视频（已备份的会自动跳过）',
-              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-            ),
-            value: _onlySelected,
-            onChanged: (v) => setState(() => _onlySelected = v),
-          ),
-          if (_onlySelected) ...[
-            const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: Row(
-                children: [
-                  ChoiceChip(
-                    label: const Text('按文件勾选'),
-                    selected: _tab == 0,
-                    onSelected: (_) => setState(() => _tab = 0),
-                  ),
-                  const SizedBox(width: 8),
-                  ChoiceChip(
-                    label: const Text('按相册勾选'),
-                    selected: _tab == 1,
-                    onSelected: (_) => setState(() => _tab = 1),
-                  ),
-                ],
-              ),
-            ),
-            if (_error != null)
-              Expanded(
-                child: Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Text(_error!, textAlign: TextAlign.center),
-                  ),
-                ),
-              )
-            else if (!_initDone)
-              const Expanded(child: Center(child: CircularProgressIndicator()))
-            else if (_tab == 0)
-              Expanded(child: _buildAssetTab(theme))
-            else
-              Expanded(child: _buildAlbumTab(theme)),
-          ] else
+          if (_error != null)
             Expanded(
               child: Center(
                 child: Padding(
                   padding: const EdgeInsets.all(24),
-                  child: Text(
-                    '当前会备份手机里全部照片和视频。\n如需只备份部分内容，请打开上方开关后勾选。',
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-                  ),
+                  child: Text(_error!, textAlign: TextAlign.center),
                 ),
               ),
-            ),
+            )
+          else if (!_initDone)
+            const Expanded(child: Center(child: CircularProgressIndicator()))
+          else
+            Expanded(child: _buildAssetGrid(theme, backedUp)),
         ],
       ),
       bottomNavigationBar: SafeArea(
@@ -339,23 +271,25 @@ class _SelectPageState extends State<SelectPage> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      _onlySelected
-                          ? '已勾选 ${_albumIds.length} 个相册 · ${_assetIds.length} 个文件'
-                          : '将备份全部照片和视频',
+                      _assetIds.isEmpty ? '未勾选文件' : '已选 ${_assetIds.length} 个文件',
                       style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                     ),
-                    if (_onlySelected)
-                      Text(
-                        '勾选的相册以后新增的文件也会自动备份',
-                        style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-                      ),
+                    Text(
+                      '只会上传勾选的文件，已备份的自动跳过',
+                      style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                    ),
                   ],
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: _busySelectAll ? null : _backupAll,
+                child: const Text('备份全部'),
+              ),
+              const SizedBox(width: 8),
               FilledButton(
-                onPressed: _busySelectAll ? null : _save,
-                child: const Text('保存'),
+                onPressed: _busySelectAll || _assetIds.isEmpty ? null : _backupSelected,
+                child: const Text('开始备份'),
               ),
             ],
           ),
@@ -364,7 +298,7 @@ class _SelectPageState extends State<SelectPage> {
     );
   }
 
-  Widget _buildAssetTab(ThemeData theme) {
+  Widget _buildAssetGrid(ThemeData theme, Map<String, int> backedUp) {
     return Column(
       children: [
         Padding(
@@ -395,22 +329,6 @@ class _SelectPageState extends State<SelectPage> {
             ],
           ),
         ),
-        if (_filterAlbumId.isNotEmpty && _albumIds.contains(_filterAlbumId))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-            child: Row(
-              children: [
-                Icon(Icons.check_circle, size: 16, color: theme.colorScheme.primary),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    '该相册已整本勾选，相册内全部文件都会备份',
-                    style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.primary),
-                  ),
-                ),
-              ],
-            ),
-          ),
         Expanded(
           child: NotificationListener<ScrollNotification>(
             onNotification: (n) {
@@ -443,7 +361,8 @@ class _SelectPageState extends State<SelectPage> {
                           return _AssetTile(
                             key: ValueKey(asset.id),
                             asset: asset,
-                            selected: _isAssetSelected(asset),
+                            selected: _assetIds.contains(asset.id),
+                            backedUp: backedUp.containsKey(assetKey(asset)),
                             onTap: () => _toggleAsset(asset),
                           );
                         },
@@ -453,47 +372,20 @@ class _SelectPageState extends State<SelectPage> {
       ],
     );
   }
-
-  Widget _buildAlbumTab(ThemeData theme) {
-    if (_albums.isEmpty) {
-      return Center(
-        child: Text(
-          '没有可选择的相册',
-          style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-        ),
-      );
-    }
-    return ListView.builder(
-      itemCount: _albums.length,
-      itemBuilder: (context, index) {
-        final item = _albums[index];
-        final checked = _albumIds.contains(item.album.id);
-        return CheckboxListTile(
-          value: checked,
-          onChanged: (v) => setState(() {
-            if (v == true) {
-              _albumIds.add(item.album.id);
-            } else {
-              _albumIds.remove(item.album.id);
-            }
-          }),
-          secondary: CircleAvatar(
-            backgroundColor: theme.colorScheme.primaryContainer,
-            child: Icon(Icons.photo_album_outlined, color: theme.colorScheme.onPrimaryContainer),
-          ),
-          title: Text(item.album.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-          subtitle: Text('${item.count} 个文件'),
-        );
-      },
-    );
-  }
 }
 
 class _AssetTile extends StatefulWidget {
-  const _AssetTile({super.key, required this.asset, required this.selected, required this.onTap});
+  const _AssetTile({
+    super.key,
+    required this.asset,
+    required this.selected,
+    required this.backedUp,
+    required this.onTap,
+  });
 
   final AssetEntity asset;
   final bool selected;
+  final bool backedUp;
   final VoidCallback onTap;
 
   @override
@@ -569,6 +461,19 @@ class _AssetTileState extends State<_AssetTile> {
                     ),
                   ],
                 ),
+              ),
+            ),
+          if (widget.backedUp)
+            Positioned(
+              right: 4,
+              bottom: 4,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: const Text('已备份', style: TextStyle(color: Colors.white, fontSize: 10)),
               ),
             ),
         ],

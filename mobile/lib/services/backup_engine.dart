@@ -145,7 +145,8 @@ class BackupEngine extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> start({bool manual = false}) async {
+  /// 开始备份。[pick] 为本次手动选择（null 或 all 表示备份手机里全部照片和视频）
+  Future<void> start({bool manual = false, BackupPick? pick}) async {
     if (isBusy) return;
     final settings = store.settings;
     if (!settings.paired) {
@@ -154,6 +155,7 @@ class BackupEngine extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    final selectedIds = (pick != null && !pick.all) ? pick.assetIds : null;
 
     _cancelled = false;
     _fatalError = null;
@@ -171,7 +173,7 @@ class BackupEngine extends ChangeNotifier {
     _currentFileSize = 0;
     _speedBps = 0;
     _bytesSinceSpeed = 0;
-    _stage = settings.onlySelected ? '读取勾选的文件' : '扫描相册';
+    _stage = selectedIds != null ? '读取所选文件' : '扫描相册';
     _lastSpeedAt = DateTime.now();
     _phase = BackupPhase.scanning;
     notifyListeners();
@@ -186,13 +188,13 @@ class BackupEngine extends ChangeNotifier {
       }
 
       final pending = <AssetEntity>[];
-      if (settings.onlySelected) {
-        if (!settings.hasSelection) {
-          _notice = '还没有勾选要备份的内容：请点击「备份范围」勾选文件后再开始';
+      if (selectedIds != null) {
+        if (selectedIds.isEmpty) {
+          _notice = '没有选择要备份的文件';
           _phase = BackupPhase.done;
           return;
         }
-        final selected = await _collectSelectedAssets(settings);
+        final selected = await _collectSelectedAssets(selectedIds);
         if (_cancelled) {
           _phase = BackupPhase.idle;
           _notice = '已停止备份';
@@ -242,7 +244,7 @@ class BackupEngine extends ChangeNotifier {
         return;
       }
       if (pending.isEmpty) {
-        _notice = settings.onlySelected ? '勾选的内容都已备份，无需上传' : '所有照片和视频都已备份，无需上传';
+        _notice = selectedIds != null ? '所选文件都已备份，无需上传' : '所有照片和视频都已备份，无需上传';
         await store.update(store.settings.copyWith(lastBackupAt: DateTime.now().millisecondsSinceEpoch));
         _phase = BackupPhase.done;
         return;
@@ -296,16 +298,14 @@ class BackupEngine extends ChangeNotifier {
     }
   }
 
-  /// 汇总勾选的相册与单个文件（按 assetId 去重，按修改时间倒序）
-  Future<List<AssetEntity>> _collectSelectedAssets(AppSettings settings) async {
+  /// 读取本次勾选的文件（按 assetId 去重，按修改时间倒序；已删除的文件自动跳过）
+  Future<List<AssetEntity>> _collectSelectedAssets(Set<String> ids) async {
     final byId = <String, AssetEntity>{};
-
-    // 1) 勾选的单个文件：分批并发查询，已删除的文件会被跳过
+    final idList = ids.toList();
     const batchSize = 20;
-    for (var i = 0; i < settings.selectedAssetIds.length; i += batchSize) {
+    for (var i = 0; i < idList.length; i += batchSize) {
       if (_cancelled) break;
-      final ids = settings.selectedAssetIds.skip(i).take(batchSize);
-      final batch = await Future.wait(ids.map((id) async {
+      final batch = await Future.wait(idList.skip(i).take(batchSize).map((id) async {
         try {
           return await AssetEntity.fromId(id);
         } catch (_) {
@@ -317,28 +317,6 @@ class BackupEngine extends ChangeNotifier {
       }
       notifyListeners();
     }
-
-    // 2) 勾选的相册：整本相册（包括之后新增的文件）
-    for (final albumId in settings.selectedAlbumIds) {
-      if (_cancelled) break;
-      try {
-        final album = await AssetPathEntity.fromId(albumId);
-        final count = await album.assetCountAsync;
-        const pageSize = 200;
-        for (var page = 0; page * pageSize < count; page++) {
-          if (_cancelled) break;
-          final batch = await album.getAssetListPaged(page: page, size: pageSize);
-          if (batch.isEmpty) break;
-          for (final a in batch) {
-            byId[a.id] = a;
-          }
-        }
-      } catch (_) {
-        /* 相册可能已被删除，忽略 */
-      }
-      notifyListeners();
-    }
-
     final list = byId.values
         .where((a) => a.type == AssetType.image || a.type == AssetType.video)
         .toList()

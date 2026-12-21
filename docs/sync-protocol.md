@@ -185,6 +185,8 @@
 | 502 / 503 / 504 / 530 | 电脑端隧道当前不可用 | 电脑端离线或隧道未启动 |
 | 连接超时 / 网络错误 | 连不上服务器（`NetworkException`） | 断网、地址填错；客户端会改试备用地址 |
 
+二进制接口（`/api/files/:id/thumb` 的 GET/PUT、`/api/files/:id/content` 的 GET）同样做分流防护：响应不是预期的图片/文件（`Content-Type` 为 HTML/JSON、内容以 `<` 开头、缩略图不是合法图片头、下载长度与 `Content-Length` 不一致）时按可重试错误处理，重试 5~6 次后再切换备用地址；服务端明确返回 `404 FILE_NOT_FOUND / FILE_MISSING / THUMB_NOT_FOUND` 时立即按业务结果处理（不重试）。手机端本地缓存缩略图/原图时会校验文件头，发现旧版本误存的网页会自动删除重下。
+
 客户端探测与电脑端自检：电脑端隧道启动后会从公网侧连续探测 `GET /__tunwell/sync/api/health` 6 次，只要有一次没拿到 `tunwell-sync` 的 JSON 就在「手机备份」卡片给出告警（提示可能被其他 `cloudflared` 分流）。
 
 ## 范围

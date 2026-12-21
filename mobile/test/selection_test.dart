@@ -1,100 +1,197 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tunwell_mobile/api/sync_api.dart';
 import 'package:tunwell_mobile/models.dart';
 import 'package:tunwell_mobile/services/settings_store.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('备份范围模型', () {
-    test('BackupScope 解析与持久化值', () {
-      expect(BackupScope.all.wire, 'all');
-      expect(BackupScope.selected.wire, 'selected');
-      expect(BackupScope.parse('selected'), BackupScope.selected);
-      expect(BackupScope.parse('all'), BackupScope.all);
-      expect(BackupScope.parse(null), BackupScope.all);
-      expect(BackupScope.parse('unknown'), BackupScope.all);
+  group('本次备份选择（不持久化）', () {
+    test('BackupPick.all 表示备份全部，selected 保留勾选的文件', () {
+      const all = BackupPick.all();
+      expect(all.all, isTrue);
+      expect(all.assetIds, isNull);
+
+      final picked = BackupPick.selected({'a1', 'a2'});
+      expect(picked.all, isFalse);
+      expect(picked.assetIds, {'a1', 'a2'});
     });
 
-    test('默认备份全部，未勾选时 hasSelection 为 false', () {
-      final s = AppSettings();
-      expect(s.backupScope, BackupScope.all);
-      expect(s.onlySelected, isFalse);
-      expect(s.selectedAlbumIds, isEmpty);
-      expect(s.selectedAssetIds, isEmpty);
-      expect(s.hasSelection, isFalse);
-    });
-
-    test('copyWith 可切换为仅勾选并保留勾选列表', () {
-      final s = AppSettings().copyWith(
-        backupScope: BackupScope.selected,
-        selectedAlbumIds: ['album-1'],
-        selectedAssetIds: ['asset-1', 'asset-2'],
-      );
-      expect(s.onlySelected, isTrue);
-      expect(s.hasSelection, isTrue);
-      expect(s.selectedAlbumIds, ['album-1']);
-      expect(s.selectedAssetIds, ['asset-1', 'asset-2']);
-
-      final again = s.copyWith(autoBackup: true);
-      expect(again.backupScope, BackupScope.selected);
-      expect(again.selectedAlbumIds, ['album-1']);
-      expect(again.selectedAssetIds, ['asset-1', 'asset-2']);
-    });
-  });
-
-  group('备份范围持久化', () {
-    test('旧版本配置（没有范围字段）默认备份全部', () async {
-      SharedPreferences.setMockInitialValues({'primary_url': 'http://192.168.1.5:9527'});
-      final store = await SettingsStore.load();
-      expect(store.settings.backupScope, BackupScope.all);
-      expect(store.settings.selectedAlbumIds, isEmpty);
-      expect(store.settings.selectedAssetIds, isEmpty);
-    });
-
-    test('保存仅勾选范围后重新加载保持一致', () async {
+    test('设置不再保存备份范围字段', () async {
       SharedPreferences.setMockInitialValues({});
       final store = await SettingsStore.load();
-      await store.update(store.settings.copyWith(
-        backupScope: BackupScope.selected,
-        selectedAlbumIds: ['album-camera', 'album-wx'],
-        selectedAssetIds: ['a1', 'a2', 'a3'],
-      ));
+      await store.update(store.settings.copyWith(autoBackup: true, wifiOnly: false));
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('backup_scope'), isNull);
+      expect(prefs.getString('selected_album_ids'), isNull);
+      expect(prefs.getString('selected_asset_ids'), isNull);
 
       final reloaded = await SettingsStore.load();
-      expect(reloaded.settings.backupScope, BackupScope.selected);
-      expect(reloaded.settings.selectedAlbumIds, ['album-camera', 'album-wx']);
-      expect(reloaded.settings.selectedAssetIds, ['a1', 'a2', 'a3']);
-      expect(reloaded.settings.onlySelected, isTrue);
-      expect(reloaded.settings.hasSelection, isTrue);
+      expect(reloaded.settings.autoBackup, isTrue);
+      expect(reloaded.settings.wifiOnly, isFalse);
     });
 
-    test('切回备份全部后不再使用勾选范围', () async {
-      SharedPreferences.setMockInitialValues({});
-      final store = await SettingsStore.load();
-      await store.update(store.settings.copyWith(
-        backupScope: BackupScope.selected,
-        selectedAssetIds: ['a1'],
-      ));
-      await store.update(store.settings.copyWith(backupScope: BackupScope.all));
-
-      final reloaded = await SettingsStore.load();
-      expect(reloaded.settings.backupScope, BackupScope.all);
-      expect(reloaded.settings.onlySelected, isFalse);
-      // 勾选记录保留，方便用户再次切回「仅勾选」
-      expect(reloaded.settings.selectedAssetIds, ['a1']);
-    });
-
-    test('勾选记录损坏时视为未勾选而不影响启动', () async {
+    test('旧版本残留的备份范围字段不影响加载', () async {
       SharedPreferences.setMockInitialValues({
         'backup_scope': 'selected',
         'selected_album_ids': '{bad json',
         'selected_asset_ids': '["a1"]',
+        'primary_url': 'http://192.168.1.5:9527',
+        'auto_backup': true,
       });
       final store = await SettingsStore.load();
-      expect(store.settings.backupScope, BackupScope.selected);
-      expect(store.settings.selectedAlbumIds, isEmpty);
-      expect(store.settings.selectedAssetIds, ['a1']);
+      expect(store.settings.primaryUrl, 'http://192.168.1.5:9527');
+      expect(store.settings.autoBackup, isTrue);
+    });
+  });
+
+  group('二进制响应校验', () {
+    test('识别 HTML 网页（含 BOM 与空白）', () {
+      expect(looksLikeHtmlBytes(utf8.encode('<!DOCTYPE html><html></html>')), isTrue);
+      expect(looksLikeHtmlBytes([0xef, 0xbb, 0xbf, 0x20, 0x0a, 0x3c, 0x68, 0x74, 0x6d, 0x6c, 0x3e]), isTrue);
+      expect(looksLikeHtmlBytes(utf8.encode('{"error":"x"}')), isFalse);
+    });
+
+    test('识别常见图片文件头', () {
+      expect(looksLikeImageBytes([0xff, 0xd8, 0xff, 0xe0]), isTrue); // JPEG
+      expect(looksLikeImageBytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), isTrue); // PNG
+      expect(looksLikeImageBytes(utf8.encode('GIF89a')), isTrue);
+      expect(looksLikeImageBytes(utf8.encode('RIFF0000WEBP')), isTrue);
+      expect(looksLikeImageBytes([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70]), isTrue); // HEIC/AVIF
+      expect(looksLikeImageBytes(utf8.encode('<html>')), isFalse);
+      expect(looksLikeImageBytes(utf8.encode('{"ok":true}')), isFalse);
+    });
+  });
+
+  group('固定域名隧道被分流返回网页时自动重试', () {
+    late HttpServer server;
+    late Map<String, int> hits;
+    final jpeg = Uint8List.fromList([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 0xff, 0xd9]);
+    final png = Uint8List.fromList([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7, 6]);
+
+    setUpAll(() async {
+      HttpOverrides.global = null;
+      hits = {};
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        final key = '${req.method} ${req.uri.path}';
+        hits[key] = (hits[key] ?? 0) + 1;
+        final n = hits[key]!;
+        final res = req.response;
+        await req.drain<void>();
+
+        if (req.uri.path == '/api/files/f1/thumb') {
+          // 前两次被分流到其他机器，返回 200 的网页
+          if (n <= 2) {
+            res.headers.contentType = ContentType.html;
+            res.write('<!DOCTYPE html><html><body>RAGFlow</body></html>');
+          } else {
+            res.headers.contentType = ContentType('image', 'jpeg');
+            res.add(jpeg);
+          }
+        } else if (req.uri.path == '/api/files/f2/content') {
+          if (n == 1) {
+            res.headers.contentType = ContentType.html;
+            res.write('<html>not tunwell</html>');
+          } else {
+            res.headers.contentType = ContentType('image', 'png');
+            res.contentLength = png.length;
+            res.add(png);
+          }
+        } else if (req.uri.path == '/api/files/f3/content') {
+          res.statusCode = 404;
+          res.headers.contentType = ContentType.json;
+          res.write(jsonEncode({'error': '文件不存在', 'code': 'FILE_NOT_FOUND'}));
+        } else if (req.uri.path == '/api/files/f4/thumb') {
+          res.statusCode = 404;
+          res.headers.contentType = ContentType.json;
+          res.write(jsonEncode({'error': '该文件还没有缩略图', 'code': 'THUMB_NOT_FOUND'}));
+        } else if (req.uri.path == '/api/files/f5/thumb' && req.method == 'PUT') {
+          if (n == 1) {
+            res.headers.contentType = ContentType.html;
+            res.write('<html>challenge</html>');
+          } else {
+            res.headers.contentType = ContentType.json;
+            res.write(jsonEncode({'ok': true}));
+          }
+        } else if (req.uri.path == '/api/files/f6/thumb') {
+          // 状态码 200 但内容不是图片（例如纯文本/JSON 错误页）
+          res.headers.contentType = ContentType.text;
+          res.write('upstream error');
+        } else {
+          res.statusCode = 404;
+          res.headers.contentType = ContentType.json;
+          res.write(jsonEncode({'error': 'Not Found', 'code': 'NOT_FOUND'}));
+        }
+        await res.close();
+      });
+    });
+
+    tearDownAll(() async {
+      await server.close(force: true);
+    });
+
+    setUp(() {
+      hits.clear();
+    });
+
+    SyncApi api() => SyncApi('http://127.0.0.1:${server.port}', token: 'tok-1');
+
+    test('缩略图前两次返回网页，自动重试后拿到真实 JPEG', () async {
+      final a = api();
+      final bytes = await a.fetchFileBytes('f1', kind: 'thumb', maxBytes: 1024 * 1024);
+      expect(bytes, jpeg);
+      expect(hits['GET /api/files/f1/thumb'], 3);
+      a.close();
+    });
+
+    test('下载原文件遇到网页响应时重试并写入正确内容', () async {
+      final a = api();
+      final dir = await Directory.systemTemp.createTemp('tunwell-dl-');
+      final dest = File('${dir.path}/out.png');
+      await a.downloadFile('f2', dest);
+      expect(await dest.readAsBytes(), png);
+      expect(hits['GET /api/files/f2/content'], 2);
+      await dir.delete(recursive: true);
+      a.close();
+    });
+
+    test('服务端明确 404 不重试：原文件报错、缩略图返回 null', () async {
+      final a = api();
+      await expectLater(
+        a.downloadFile('f3', File('${Directory.systemTemp.path}/tunwell-never.bin')),
+        throwsA(isA<SyncException>().having((e) => e.code, 'code', 'FILE_NOT_FOUND')),
+      );
+      expect(hits['GET /api/files/f3/content'], 1);
+
+      final thumb = await a.fetchFileBytes('f4', kind: 'thumb');
+      expect(thumb, isNull);
+      expect(hits['GET /api/files/f4/thumb'], 1);
+      a.close();
+    });
+
+    test('上传缩略图遇到网页响应时重试成功', () async {
+      final a = api();
+      final ok = await a.uploadThumbnail('f5', jpeg);
+      expect(ok, isTrue);
+      expect(hits['PUT /api/files/f5/thumb'], 2);
+      a.close();
+    });
+
+    test('缩略图接口始终返回非图片内容时重试后报错，而不是当成图片返回', () async {
+      final a = api();
+      await expectLater(
+        a.fetchFileBytes('f6', kind: 'thumb'),
+        throwsA(isA<EndpointChangedException>()),
+      );
+      expect(hits['GET /api/files/f6/thumb'], 6);
+      a.close();
     });
   });
 }

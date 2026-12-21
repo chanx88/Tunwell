@@ -106,6 +106,40 @@ class IncompleteException extends SyncException {
       : super(message ?? '文件尚未上传完整', received: received);
 }
 
+/// 判断一段字节是否像 HTML 网页（固定域名隧道被其他机器分流时，接口可能返回网页）
+bool looksLikeHtmlBytes(List<int> bytes) {
+  var i = 0;
+  // 跳过 UTF-8 BOM 与空白
+  while (i < bytes.length) {
+    final b = bytes[i];
+    if (b == 0xef || b == 0xbb || b == 0xbf || b == 0x20 || b == 0x09 || b == 0x0a || b == 0x0d) {
+      i++;
+    } else {
+      break;
+    }
+  }
+  return i < bytes.length && bytes[i] == 0x3c; // '<'
+}
+
+/// 根据文件头魔数判断是否为常见图片格式（JPEG/PNG/GIF/WEBP/BMP/HEIC/AVIF）
+bool looksLikeImageBytes(List<int> b) {
+  bool at(int offset, List<int> sig) {
+    if (b.length < offset + sig.length) return false;
+    for (var i = 0; i < sig.length; i++) {
+      if (b[offset + i] != sig[i]) return false;
+    }
+    return true;
+  }
+
+  if (at(0, [0xff, 0xd8, 0xff])) return true; // JPEG
+  if (at(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return true; // PNG
+  if (at(0, [0x47, 0x49, 0x46, 0x38])) return true; // GIF8
+  if (at(0, [0x52, 0x49, 0x46, 0x46]) && at(8, [0x57, 0x45, 0x42, 0x50])) return true; // RIFF....WEBP
+  if (at(0, [0x42, 0x4d])) return true; // BMP
+  if (at(4, [0x66, 0x74, 0x79, 0x70])) return true; // ....ftyp (HEIC/HEIF/AVIF)
+  return false;
+}
+
 class SyncApi {
   SyncApi(this.baseUrl, {this.token, this.deviceModel});
 
@@ -306,8 +340,20 @@ class SyncApi {
     return FilePage.fromJson(json);
   }
 
-  /// 上传缩略图（JPEG）；失败返回 false，不影响备份本身
+  /// 上传缩略图（JPEG）；失败返回 false，不影响备份本身。
+  /// 固定域名隧道被分流返回网页 / 网关错误时自动重试。
   Future<bool> uploadThumbnail(String fileId, Uint8List data) async {
+    const maxAttempts = 5;
+    for (var attempt = 1; ; attempt++) {
+      final outcome = await _uploadThumbnailOnce(fileId, data);
+      if (outcome != null) return outcome;
+      if (attempt >= maxAttempts) return false;
+      await Future<void>.delayed(Duration(milliseconds: 200 * attempt));
+    }
+  }
+
+  /// 返回 true=成功，false=明确失败（不重试），null=可重试（非 JSON / 网关错误）
+  Future<bool?> _uploadThumbnailOnce(String fileId, Uint8List data) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
     try {
       final uri = Uri.parse('$baseUrl/api/files/$fileId/thumb');
@@ -317,26 +363,62 @@ class SyncApi {
       req.contentLength = data.length;
       req.add(data);
       final resp = await req.close().timeout(const Duration(seconds: 60));
-      await resp.drain<void>();
-      return resp.statusCode == 200;
-    } catch (_) {
-      return false;
+      final text = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 30));
+      if (resp.statusCode == 200) {
+        final d = _tryDecodeMap(text);
+        if (d != null && d['ok'] == true) return true;
+        return null; // 返回了非预期内容（例如被分流到其他服务的网页）
+      }
+      final code = _jsonCode(text);
+      if (resp.statusCode == 401 || resp.statusCode == 404 || resp.statusCode == 400 || resp.statusCode == 413) {
+        return false;
+      }
+      if (code != null && resp.statusCode < 500 && resp.statusCode != 429) return false;
+      return null;
+    } on TimeoutException {
+      return null;
+    } on SocketException {
+      return null;
+    } on HttpException {
+      return null;
     } finally {
       client.close(force: true);
     }
   }
 
-  /// 下载指定文件/缩略图到内存；404 返回 null
+  /// 下载指定文件/缩略图到内存；文件不存在（服务端明确返回 404）时返回 null。
+  /// 固定域名隧道被分流返回网页 / 网关错误时自动重试，避免把网页当成图片缓存下来。
   Future<Uint8List?> fetchFileBytes(String fileId, {String kind = 'content', int maxBytes = 48 * 1024 * 1024}) async {
+    const maxAttempts = 6;
+    for (var attempt = 1; ; attempt++) {
+      try {
+        return await _fetchFileBytesOnce(fileId, kind: kind, maxBytes: maxBytes);
+      } on _RetryableNonJson catch (e) {
+        if (attempt >= maxAttempts) {
+          throw failureForNonJsonResponse(status: e.status, body: e.body, contentType: e.contentType);
+        }
+        await Future<void>.delayed(Duration(milliseconds: 200 * attempt));
+      }
+    }
+  }
+
+  Future<Uint8List?> _fetchFileBytesOnce(
+    String fileId, {
+    required String kind,
+    required int maxBytes,
+  }) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
     try {
       final uri = Uri.parse('$baseUrl/api/files/$fileId/$kind');
       final req = await client.openUrl('GET', uri).timeout(const Duration(seconds: 20));
       req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
       final resp = await req.close().timeout(const Duration(seconds: 60));
+      final ct = (resp.headers.contentType?.mimeType ?? '').toLowerCase();
       if (resp.statusCode == 404) {
-        await resp.drain<void>();
-        return null;
+        final text = await resp.transform(utf8.decoder).join();
+        final code = _jsonCode(text);
+        if (code == 'THUMB_NOT_FOUND' || code == 'FILE_NOT_FOUND' || code == 'FILE_MISSING') return null;
+        throw _RetryableNonJson(404, text, ct);
       }
       if (resp.statusCode == 401) {
         await resp.drain<void>();
@@ -344,7 +426,15 @@ class SyncApi {
       }
       if (resp.statusCode != 200) {
         final text = await resp.transform(utf8.decoder).join();
-        throw SyncException('下载失败（HTTP ${resp.statusCode}）', status: resp.statusCode, code: _jsonCode(text));
+        final code = _jsonCode(text);
+        if (resp.statusCode >= 500 || resp.statusCode == 429 || code == null) {
+          throw _RetryableNonJson(resp.statusCode, text, ct);
+        }
+        throw SyncException('下载失败（HTTP ${resp.statusCode}）', status: resp.statusCode, code: code);
+      }
+      if (ct.contains('text/html') || ct.contains('application/json') || ct.contains('text/plain')) {
+        final text = await resp.transform(utf8.decoder).join();
+        throw _RetryableNonJson(resp.statusCode, text, ct);
       }
       final builder = BytesBuilder(copy: false);
       await for (final chunk in resp) {
@@ -353,7 +443,14 @@ class SyncApi {
         }
         builder.add(chunk);
       }
-      return builder.takeBytes();
+      final bytes = builder.takeBytes();
+      if (looksLikeHtmlBytes(bytes)) {
+        throw _RetryableNonJson(200, String.fromCharCodes(bytes.take(200)), ct);
+      }
+      if (kind == 'thumb' && !looksLikeImageBytes(bytes)) {
+        throw _RetryableNonJson(200, '缩略图内容不是有效图片', ct);
+      }
+      return bytes;
     } on SyncException {
       rethrow;
     } on TimeoutException {
@@ -367,8 +464,30 @@ class SyncApi {
     }
   }
 
-  /// 下载原文件到本地文件（流式写入临时文件后原子改名）
+  /// 下载原文件到本地文件（流式写入临时文件后原子改名）。
+  /// 固定域名隧道被分流返回网页 / 网关错误 / 传输不完整时自动重试。
   Future<void> downloadFile(
+    String fileId,
+    File dest, {
+    void Function(int received, int total)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    const maxAttempts = 6;
+    for (var attempt = 1; ; attempt++) {
+      try {
+        await _downloadFileOnce(fileId, dest, onProgress: onProgress, isCancelled: isCancelled);
+        return;
+      } on _RetryableNonJson catch (e) {
+        if (isCancelled?.call() == true) throw NetworkException('已取消');
+        if (attempt >= maxAttempts) {
+          throw failureForNonJsonResponse(status: e.status, body: e.body, contentType: e.contentType);
+        }
+        await Future<void>.delayed(Duration(milliseconds: 200 * attempt));
+      }
+    }
+  }
+
+  Future<void> _downloadFileOnce(
     String fileId,
     File dest, {
     void Function(int received, int total)? onProgress,
@@ -382,13 +501,29 @@ class SyncApi {
       final req = await client.openUrl('GET', uri).timeout(const Duration(seconds: 20));
       req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
       final resp = await req.close().timeout(const Duration(seconds: 60));
+      final ct = (resp.headers.contentType?.mimeType ?? '').toLowerCase();
       if (resp.statusCode == 401) {
         await resp.drain<void>();
         throw UnauthorizedException();
       }
       if (resp.statusCode != 200 && resp.statusCode != 206) {
         final text = await resp.transform(utf8.decoder).join();
-        throw SyncException('下载失败（HTTP ${resp.statusCode}）', status: resp.statusCode, code: _jsonCode(text));
+        final code = _jsonCode(text);
+        if (resp.statusCode == 404 && (code == 'FILE_NOT_FOUND' || code == 'FILE_MISSING')) {
+          throw SyncException(
+            code == 'FILE_MISSING' ? '文件已不在电脑磁盘上（可能被移动或删除）' : '电脑端找不到该文件（索引可能已更新）',
+            status: 404,
+            code: code,
+          );
+        }
+        if (resp.statusCode >= 500 || resp.statusCode == 429 || code == null) {
+          throw _RetryableNonJson(resp.statusCode, text, ct);
+        }
+        throw SyncException('下载失败（HTTP ${resp.statusCode}）', status: resp.statusCode, code: code);
+      }
+      if (ct.contains('text/html') || ct.contains('application/json') || ct.contains('text/plain')) {
+        final text = await resp.transform(utf8.decoder).join();
+        throw _RetryableNonJson(resp.statusCode, text, ct);
       }
       final total = resp.contentLength > 0 ? resp.contentLength : 0;
       await dest.parent.create(recursive: true);
@@ -397,6 +532,9 @@ class SyncApi {
       var received = 0;
       await for (final chunk in resp) {
         if (isCancelled?.call() == true) throw NetworkException('已取消');
+        if (received == 0 && looksLikeHtmlBytes(chunk)) {
+          throw _RetryableNonJson(200, '下载内容不是媒体文件（疑似隧道被分流返回了网页）', ct);
+        }
         sink.add(chunk);
         received += chunk.length;
         onProgress?.call(received, total);
@@ -404,6 +542,9 @@ class SyncApi {
       await sink.flush();
       await sink.close();
       sink = null;
+      if (total > 0 && received != total) {
+        throw _RetryableNonJson(200, '下载内容不完整（$received/$total）', ct);
+      }
       if (await dest.exists()) await dest.delete();
       await tmp.rename(dest.path);
     } on SyncException {
@@ -427,13 +568,16 @@ class SyncApi {
     }
   }
 
-  static String? _jsonCode(String text) {
+  static Map<String, dynamic>? _tryDecodeMap(String text) {
+    if (text.isEmpty) return null;
     try {
       final d = jsonDecode(text);
-      if (d is Map) return d['code']?.toString();
+      if (d is Map) return Map<String, dynamic>.from(d);
     } catch (_) {}
     return null;
   }
+
+  static String? _jsonCode(String text) => _tryDecodeMap(text)?['code']?.toString();
 
   Future<ServerInfo> me() async {
     final json = await _request('GET', '/api/me');

@@ -4,11 +4,12 @@
 
 - 技术栈：Flutter / Dart（`material_ui`、`photo_manager`、`dio`、`video_player`、`flutter_foreground_task`、`flutter_secure_storage`、`connectivity_plus`）
 - 只备份不删除：不会删除或修改手机里的照片和视频
-- 支持选择备份范围：默认备份全部照片和视频，也可只勾选部分文件或整本相册备份（设置持久化，自动备份同样生效）
+- 备份前选择文件：每次点「备份」先进入「选择要备份的文件」页，勾选照片/视频后开始备份，或直接「备份全部」；不再持久化「备份范围」设置（自动备份仍备份全部，已备份的自动跳过）
 - 连接方式：粘贴电脑端/飞书推送的公网地址（经 Cloudflare 隧道，自动补 `/__tunwell/sync` 前缀），或同一 Wi-Fi 下的局域网地址 `http://<电脑IP>:9527`
 - 配对码只在首次配对时使用：配对后手机保存设备 Token，同时上报设备标识 `deviceUid`（Android ID 的哈希）；之后同一台手机换地址、重装 App 都无需再输配对码，自动免配对重连（`POST /api/reauth`）
 - 首页即相册：按手机型号筛选，默认展示「图片」缩略图，3 列网格；点击进入查看页先显缩略图再加载原图，视频可直接播放；长按进入多选，可把选中文件恢复到手机相册
-- 设置页集中管理：连接状态与检测、服务器地址、自动备份 / 仅 Wi-Fi / 仅充电时、后台保活、备份范围、立即备份、本机信息、重新配对 / 解除配对
+- 设置页集中管理：连接状态与检测、服务器地址、自动备份 / 仅 Wi-Fi / 仅充电时、后台保活、立即备份、本机信息、重新配对 / 解除配对
+- 固定域名隧道被分流返回网页时自动重试：缩略图 / 原文件下载 / 缩略图上传都会校验响应（非图片或 HTML 网页视为被分流并重试 5~6 次），并校验本地缓存文件头，旧版本误缓存的网页会自动清除重下
 - 自动上报手机型号：配对时随 `deviceModel` 上报，之后每次连接带 `X-Device-Model` 请求头（已配对的老设备自动补全）
 
 ## 开发
@@ -37,5 +38,5 @@ flutter build apk --release   # 产物 build/app/outputs/flutter-apk/app-release
 | `lib/pages/home_page.dart` | 首页「我的备份」：连接状态、图片/视频分段、型号 chips、缩略图网格、多选恢复到手机、备份进度与自动备份触发 |
 | `lib/pages/media_viewer_page.dart` | 查看页：图片（缩略图占位→原图、双指缩放）、视频播放（`video_player`）、恢复到手机相册 |
 | `lib/pages/settings_page.dart` | 设置页：首次配对 / 免配对连接、连接检测与刷新、服务器地址、自动备份开关、备份范围、本机信息、重新配对 / 解除配对 |
-| `lib/pages/select_page.dart` | 备份范围：全部 / 仅勾选（按文件或按相册勾选，支持筛选与全选） |
+| `lib/pages/select_page.dart` | 选择要备份的文件：相册筛选、逐张勾选 / 全选 / 清空、标注已备份，返回 `BackupPick`（备份全部或所选文件） |
 | `android/app/src/main/kotlin/.../MainActivity.kt` | 原生通道 `tunwell/native`：充电状态 `isCharging`、手机型号 `deviceModel`、设备标识 `deviceUid` |

@@ -165,10 +165,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           return;
         }
       }
-      if (s.onlySelected && !s.hasSelection) {
-        if (mounted) setState(() => _autoHint = '请先在「设置 → 备份范围」里勾选要备份的文件');
-        return;
-      }
       if (mounted) setState(() => _autoHint = null);
       await _engine.start(manual: false);
     } finally {
@@ -176,23 +172,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  /// 手动备份：先让用户选择要备份的文件（或直接备份全部），再开始上传
   Future<void> _startManual() async {
+    if (_engine.isBusy) return;
     if (!store.settings.paired) {
       await _openSettings();
       return;
     }
     if (!_photoPermission) {
       await _requestPermission();
-      if (!_photoPermission) return;
+      if (!mounted || !_photoPermission) return;
     }
-    final s = store.settings;
-    if (s.onlySelected && !s.hasSelection) {
-      _snack('请先勾选要备份的文件');
-      await _openSelect();
-      return;
-    }
+    final pick = await Navigator.of(context).push<BackupPick>(
+      MaterialPageRoute(builder: (_) => SelectPage(store: store)),
+    );
+    if (!mounted || pick == null) return;
     setState(() => _autoHint = null);
-    await _engine.start(manual: true);
+    await _engine.start(manual: true, pick: pick);
   }
 
   void _snack(String msg) {
@@ -202,20 +198,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ..showSnackBar(SnackBar(content: Text(msg)));
   }
 
-  Future<void> _openSelect() async {
-    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => SelectPage(store: store)));
-    if (!mounted) return;
-    setState(() => _autoHint = null);
-    unawaited(_maybeAutoStart());
-  }
-
   Future<void> _openSettings() async {
-    await Navigator.of(context).push(
+    final startBackup = await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => SettingsPage(store: store, repo: _repo)),
     );
     if (!mounted) return;
     await _refreshPermission();
     if (store.settings.paired) await _repo.refresh();
+    if (startBackup == true && mounted) {
+      await _startManual();
+      return;
+    }
     unawaited(_maybeAutoStart());
   }
 

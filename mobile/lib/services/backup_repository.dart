@@ -350,14 +350,18 @@ class BackupRepository extends ChangeNotifier {
     final cache = File('${dir.path}/${f.id}.jpg');
     if (await cache.exists()) {
       final len = await cache.length();
-      if (len > 0) return cache;
+      if (len > 0 && await _isValidCachedImage(cache)) return cache;
+      // 旧版本可能在固定域名被分流时把网页当成缩略图缓存下来，这里校验失败就删掉重下
+      try {
+        await cache.delete();
+      } catch (_) {}
     }
     await dir.create(recursive: true);
     return _limited(() async {
       // 1) 优先取电脑端保存的缩略图（备份时手机上传）
       try {
         final bytes = await _run((api, base) => api.fetchFileBytes(f.id, kind: 'thumb', maxBytes: 2 * 1024 * 1024));
-        if (bytes != null && bytes.isNotEmpty) {
+        if (bytes != null && bytes.isNotEmpty && looksLikeImageBytes(bytes)) {
           final tmp = File('${cache.path}.part');
           await tmp.writeAsBytes(bytes, flush: true);
           if (await cache.exists()) await cache.delete();
@@ -371,11 +375,48 @@ class BackupRepository extends ChangeNotifier {
       if (f.isVideo) return null;
       try {
         await _run((api, base) => api.downloadFile(f.id, cache));
-        return cache;
+        if (await _isValidCachedImage(cache)) return cache;
+        if (await cache.exists()) await cache.delete();
+        return null;
       } catch (_) {
         return null;
       }
     });
+  }
+
+  /// 读取文件头校验缓存：不能是 HTML 网页，图片必须是合法图片头
+  Future<bool> _isValidCachedImage(File file) async {
+    try {
+      final raf = await file.open();
+      try {
+        final head = await raf.read(16);
+        if (head.isEmpty) return false;
+        if (looksLikeHtmlBytes(head)) return false;
+        return looksLikeImageBytes(head);
+      } finally {
+        await raf.close();
+      }
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 原文件缓存校验：大小一致、不是网页；图片再校验文件头
+  Future<bool> _isValidCachedOriginal(File file, BackedUpFile f) async {
+    try {
+      final raf = await file.open();
+      try {
+        final head = await raf.read(16);
+        if (head.isEmpty) return false;
+        if (looksLikeHtmlBytes(head)) return false;
+        if (!f.isVideo) return looksLikeImageBytes(head);
+        return true;
+      } finally {
+        await raf.close();
+      }
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<File> _originalFile(BackedUpFile f) async {
@@ -391,7 +432,10 @@ class BackupRepository extends ChangeNotifier {
     final dest = await _originalFile(f);
     if (await dest.exists()) {
       final len = await dest.length();
-      if (len > 0 && (f.size <= 0 || len == f.size)) return dest;
+      if (len > 0 && (f.size <= 0 || len == f.size) && await _isValidCachedOriginal(dest, f)) return dest;
+      try {
+        await dest.delete();
+      } catch (_) {}
     }
     await _run((api, base) => api.downloadFile(f.id, dest, onProgress: onProgress));
     return dest;

@@ -11,9 +11,8 @@ import '../services/backup_repository.dart';
 import '../services/device_identity.dart';
 import '../services/settings_store.dart';
 import 'home_page.dart';
-import 'select_page.dart';
 
-/// 设置页：连接电脑（首次配对 / 同一台手机免配对重连）、检测连接、自动备份开关、备份范围
+/// 设置页：连接电脑（首次配对 / 同一台手机免配对重连）、检测连接、自动备份开关、立即备份
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key, required this.store, this.repo, this.firstRun = false});
 
@@ -312,11 +311,6 @@ class _SettingsPageState extends State<SettingsPage> {
       MaterialPageRoute(builder: (_) => SettingsPage(store: store, firstRun: true)),
       (_) => false,
     );
-  }
-
-  Future<void> _openSelect() async {
-    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => SelectPage(store: store)));
-    if (mounted) setState(() {});
   }
 
   @override
@@ -852,32 +846,14 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _buildBackupCard(ThemeData theme) {
-    final s = store.settings;
-    final scopeText = s.onlySelected
-        ? (s.hasSelection
-            ? '仅勾选的内容：${s.selectedAlbumIds.length} 个相册 · ${s.selectedAssetIds.length} 个文件'
-            : '仅勾选的内容：尚未勾选')
-        : '全部照片和视频（已备份的自动跳过）';
     return _card(
       padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
-      child: Column(
-        children: [
-          ListTile(
-            leading: Icon(Icons.tune_rounded, color: theme.colorScheme.primary),
-            title: const Text('备份范围', style: TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: Text(scopeText),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: _openSelect,
-          ),
-          const Divider(height: 1, indent: 16, endIndent: 16),
-          ListTile(
-            leading: Icon(Icons.cloud_upload_outlined, color: theme.colorScheme.primary),
-            title: const Text('立即备份', style: TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: const Text('回到首页点右上角的云朵按钮也可以开始备份'),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => Navigator.of(context).maybePop(),
-          ),
-        ],
+      child: ListTile(
+        leading: Icon(Icons.cloud_upload_outlined, color: theme.colorScheme.primary),
+        title: const Text('立即备份', style: TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: const Text('先选择要备份的照片和视频，再开始上传'),
+        trailing: const Icon(Icons.chevron_right_rounded),
+        onTap: () => Navigator.of(context).pop(true),
       ),
     );
   }
