@@ -7,6 +7,7 @@ import 'package:photo_manager/photo_manager.dart';
 import '../models.dart';
 import '../services/backup_engine.dart';
 import '../services/settings_store.dart';
+import 'cleanup_page.dart';
 
 /// 选择要备份的文件：每次点「备份」时先在这里勾选照片/视频（或直接备份全部），
 /// 结果通过 [BackupPick] 返回给首页/设置页立即开始备份，不再保存「备份范围」设置。
@@ -227,6 +228,16 @@ class _SelectPageState extends State<SelectPage> {
     Navigator.of(context).pop(BackupPick.selected(Set<String>.of(_assetIds)));
   }
 
+  /// 清理手机里已经备份到电脑的原片（释放手机空间）
+  Future<void> _openCleanup() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => CleanupPage(store: store)),
+    );
+    if (!mounted) return;
+    setState(() => _assetIds.clear());
+    await _reloadAssets();
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -235,11 +246,17 @@ class _SelectPageState extends State<SelectPage> {
       appBar: AppBar(
         title: const Text('选择要备份的文件'),
         actions: [
-          if (_initDone && _error == null)
+          if (_initDone && _error == null) ...[
+            IconButton(
+              tooltip: '清理已备份的原片',
+              onPressed: _busySelectAll ? null : _openCleanup,
+              icon: const Icon(Icons.delete_sweep_outlined),
+            ),
             TextButton(
               onPressed: _busySelectAll ? null : _selectAllCurrent,
               child: const Text('全选'),
             ),
+          ],
         ],
       ),
       body: Column(

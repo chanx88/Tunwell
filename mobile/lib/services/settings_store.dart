@@ -30,6 +30,7 @@ class SettingsStore extends ChangeNotifier {
       token = '';
     }
     final backedUp = <String, int>{};
+    final backedUpSha = <String, String>{};
     try {
       final raw = prefs.getString('backed_up');
       if (raw != null && raw.isNotEmpty) {
@@ -37,6 +38,16 @@ class SettingsStore extends ChangeNotifier {
         if (decoded is Map) {
           decoded.forEach((k, v) {
             if (v is num) backedUp[k.toString()] = v.toInt();
+          });
+        }
+      }
+      final rawSha = prefs.getString('backed_up_sha');
+      if (rawSha != null && rawSha.isNotEmpty) {
+        final decoded = jsonDecode(rawSha);
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            final sha = v?.toString() ?? '';
+            if (sha.isNotEmpty) backedUpSha[k.toString()] = sha;
           });
         }
       }
@@ -58,6 +69,7 @@ class SettingsStore extends ChangeNotifier {
       chargingOnly: prefs.getBool('charging_only') ?? false,
       lastBackupAt: prefs.getInt('last_backup_at') ?? 0,
       backedUp: backedUp,
+      backedUpSha: backedUpSha,
     );
     return SettingsStore._(prefs, secure, s);
   }
@@ -84,6 +96,7 @@ class SettingsStore extends ChangeNotifier {
     await _prefs.setBool('charging_only', s.chargingOnly);
     await _prefs.setInt('last_backup_at', s.lastBackupAt);
     await _prefs.setString('backed_up', jsonEncode(s.backedUp));
+    await _prefs.setString('backed_up_sha', jsonEncode(s.backedUpSha));
     if (tokenChanged) {
       if (s.deviceToken.isEmpty) {
         await _secure.delete(key: _tokenKey);
@@ -120,15 +133,35 @@ class SettingsStore extends ChangeNotifier {
     await update(_settings.copyWith(deviceToken: '', deviceId: '', serverName: ''));
   }
 
-  Future<void> markBackedUp(Map<String, int> entries) async {
+  Future<void> markBackedUp(Map<String, int> entries, {String? sha256}) async {
     if (entries.isEmpty) return;
     final map = Map<String, int>.from(_settings.backedUp)..addAll(entries);
-    _settings = _settings.copyWith(backedUp: map);
+    final shaMap = Map<String, String>.from(_settings.backedUpSha);
+    if (sha256 != null && sha256.isNotEmpty) {
+      for (final key in entries.keys) {
+        shaMap[key] = sha256;
+      }
+    }
+    _settings = _settings.copyWith(backedUp: map, backedUpSha: shaMap);
     await _prefs.setString('backed_up', jsonEncode(map));
+    await _prefs.setString('backed_up_sha', jsonEncode(shaMap));
+    notifyListeners();
+  }
+
+  /// 删除本地已备份记录（清理手机原片后调用，避免残留记录）
+  Future<void> removeBackedUpEntries(Iterable<String> keys) async {
+    final drop = keys.toSet();
+    if (drop.isEmpty) return;
+    final map = Map<String, int>.from(_settings.backedUp)..removeWhere((k, _) => drop.contains(k));
+    final shaMap = Map<String, String>.from(_settings.backedUpSha)..removeWhere((k, _) => drop.contains(k));
+    if (map.length == _settings.backedUp.length && shaMap.length == _settings.backedUpSha.length) return;
+    _settings = _settings.copyWith(backedUp: map, backedUpSha: shaMap);
+    await _prefs.setString('backed_up', jsonEncode(map));
+    await _prefs.setString('backed_up_sha', jsonEncode(shaMap));
     notifyListeners();
   }
 
   Future<void> clearLocalRecords() async {
-    await update(_settings.copyWith(backedUp: <String, int>{}, lastBackupAt: 0));
+    await update(_settings.copyWith(backedUp: <String, int>{}, backedUpSha: <String, String>{}, lastBackupAt: 0));
   }
 }

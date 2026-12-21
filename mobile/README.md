@@ -3,7 +3,7 @@
 把 Android 相册里的照片和视频备份到家里旧电脑上的 Tunwell 桌面端，解决手机内存不足；也可以随时在手机上浏览电脑端已备份的相册，并把指定文件恢复到手机。
 
 - 技术栈：Flutter / Dart（`material_ui`、`photo_manager`、`dio`、`video_player`、`flutter_foreground_task`、`flutter_secure_storage`、`connectivity_plus`）
-- 只备份不删除：不会删除或修改手机里的照片和视频
+- 备份不会自动删原片：备份过程不会删除或修改手机里的照片和视频；如需释放空间，可手动进入「清理已备份原片」勾选删除（见下）
 - 备份前选择文件：每次点「备份」先进入「选择要备份的文件」页，勾选照片/视频后开始备份，或直接「备份全部」；不再持久化「备份范围」设置（自动备份仍备份全部，已备份的自动跳过）
 - 连接方式：粘贴电脑端/飞书推送的公网地址（经 Cloudflare 隧道，自动补 `/__tunwell/sync` 前缀），或同一 Wi-Fi 下的局域网地址 `http://<电脑IP>:9527`
 - 配对码只在首次配对时使用：配对后手机保存设备 Token，同时上报设备标识 `deviceUid`（Android ID 的哈希）；之后同一台手机换地址、重装 App 都无需再输配对码，自动免配对重连（`POST /api/reauth`）
@@ -13,6 +13,7 @@
 - 固定域名隧道被分流返回网页时自动重试：缩略图 / 原文件下载 / 缩略图上传都会校验响应（非图片或 HTML 网页视为被分流并重试 5~6 次），并校验本地缓存文件头，旧版本误缓存的网页会自动清除重下
 - 旧备份缩略图自动补全：没有缩略图时先下载原图（后台 isolate 压缩为 ≤50KB 的 JPEG）显示并缓存，同时把生成的缩略图 `PUT /api/files/:id/thumb` 回传电脑端；旧版本上传的超大缩略图也会重新压缩到 50KB 以内并回传替换；缩略图加载失败不会永久缓存，刷新或稍后自动重试
 - 自动上报手机型号：配对时随 `deviceModel` 上报，之后每次连接带 `X-Device-Model` 请求头（已配对的老设备自动补全）
+- 清理已备份原片：从「设置 → 清理已备份原片」或「选择要备份的文件」页右上角进入。只列出本地备份记录里已有、并且与电脑端 `GET /api/files` 全部条目核对通过的原片（新备份记录按 SHA-256 精确匹配，旧记录按去掉重名后缀的文件名 + 大小匹配，只认本机设备的备份）；核对不上或连不上电脑时禁止删除。勾选/全选后二次确认，再调用系统删除（Android 11+ 会弹系统确认框），删除成功后清理本地备份记录；电脑上的备份不受影响，可随时恢复。
 
 ## 开发
 
@@ -33,13 +34,15 @@ flutter build apk --release   # 产物 build/app/outputs/flutter-apk/app-release
 | `lib/api/sync_api.dart` | 配对 / 免配对重连 `reauth` / 设备信息 / 分片上传 / 文件列表 / 缩略图 / 原文件流式下载与 Range、异常分类 |
 | `lib/models.dart` | 数据模型：`BackedUpFile`、`FilePage`、`DeviceSource`、`ModelGroup`（按型号分组合并）等 |
 | `lib/services/backup_engine.dart` | 相册扫描、本地已备份跳过、SHA-256、8MB 分片断点续传、并发 2 路、失败重试、上传 ≤50KB 压缩缩略图 |
-| `lib/services/backup_repository.dart` | 已备份画廊数据源：主/备地址回退、401 自动 `reauth`、分页加载、图片/视频与型号筛选、缩略图与原图缓存、恢复文件到相册 |
+| `lib/services/backup_repository.dart` | 已备份画廊数据源：主/备地址回退、401 自动 `reauth`、分页加载（含 `fetchAllFiles` 全量拉取）、图片/视频与型号筛选、缩略图与原图缓存、恢复文件到相册 |
+| `lib/services/cleanup_service.dart` | 清理已备份原片：`RemoteBackupIndex` 电脑端备份核对索引（SHA-256 / 规范化文件名+大小、按设备过滤）、`scanBackedUpAssets` 扫描并核对本地已备份原片、`deleteLocalAssets` 调用系统删除 |
 | `lib/services/thumb_codec.dart` | 缩略图编码：把图片缩放并逐档压缩为 ≤50KB 的 JPEG（`encodeThumbJpeg`、`kThumbMaxBytes`） |
 | `lib/services/device_identity.dart` | 读取并缓存本机型号 `deviceModel` 与设备标识 `deviceUid` |
-| `lib/services/settings_store.dart` | 设置与已备份清单（SharedPreferences）+ 设备 Token（系统安全存储） |
+| `lib/services/settings_store.dart` | 设置与已备份清单（SharedPreferences，含已备份文件 SHA-256 `backed_up_sha`）+ 设备 Token（系统安全存储） |
 | `lib/services/foreground_service.dart` | 备份期间前台服务保活与通知栏进度 |
 | `lib/pages/home_page.dart` | 首页「我的备份」：连接状态、图片/视频分段、型号 chips、缩略图网格、多选恢复到手机、备份进度与自动备份触发 |
 | `lib/pages/media_viewer_page.dart` | 查看页：图片（缩略图占位→原图、双指缩放）、视频播放（`video_player`）、恢复到手机相册 |
 | `lib/pages/settings_page.dart` | 设置页：首次配对 / 免配对连接、连接检测与刷新、服务器地址、自动备份开关、本机信息、重新配对 / 解除配对 |
-| `lib/pages/select_page.dart` | 选择要备份的文件：相册筛选、逐张勾选 / 全选 / 清空、标注已备份，返回 `BackupPick`（备份全部或所选文件） |
+| `lib/pages/select_page.dart` | 选择要备份的文件：相册筛选、逐张勾选 / 全选 / 清空、标注已备份，返回 `BackupPick`（备份全部或所选文件）；右上角可进入清理已备份原片 |
+| `lib/pages/cleanup_page.dart` | 清理已备份原片：核对电脑端备份、网格多选/全选、大小统计、二次确认、系统删除与结果提示 |
 | `android/app/src/main/kotlin/.../MainActivity.kt` | 原生通道 `tunwell/native`：充电状态 `isCharging`、手机型号 `deviceModel`、设备标识 `deviceUid` |

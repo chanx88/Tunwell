@@ -239,6 +239,22 @@ class BackupRepository extends ChangeNotifier {
     }
   }
 
+  /// 分页拉取电脑端全部已备份文件（清理手机原片前核对备份用）
+  Future<List<BackedUpFile>> fetchAllFiles({void Function(int loaded, int total)? onProgress}) async {
+    const limit = 100;
+    final all = <BackedUpFile>[];
+    var offset = 0;
+    while (true) {
+      final page = await _run((api, base) => api.listFiles(limit: limit, offset: offset));
+      final seen = all.map((f) => f.id).toSet();
+      all.addAll(page.items.where((f) => seen.add(f.id)));
+      onProgress?.call(all.length, page.total);
+      offset += page.items.length;
+      if (page.items.isEmpty || all.length >= page.total) break;
+    }
+    return all;
+  }
+
   /// 加载下一页
   Future<void> loadMore() async {
     if (_loading || _loadingMore || !hasMore) return;

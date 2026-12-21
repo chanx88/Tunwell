@@ -398,7 +398,7 @@ class BackupEngine extends ChangeNotifier {
         if (init.fileId != null && init.fileId!.isNotEmpty) {
           await _uploadThumb(api, asset, init.fileId!);
         }
-        await _markDone(asset, deduped: true);
+        await _markDone(asset, deduped: true, sha256: sha);
         return;
       }
       final sid = init.sessionId;
@@ -419,7 +419,7 @@ class BackupEngine extends ChangeNotifier {
           if (done.fileId != null && done.fileId!.isNotEmpty) {
             await _uploadThumb(api, asset, done.fileId!);
           }
-          await _markDone(asset, deduped: done.existed);
+          await _markDone(asset, deduped: done.existed, sha256: sha);
           return;
         } on IncompleteException catch (e) {
           completeAttempts++;
@@ -497,7 +497,7 @@ class BackupEngine extends ChangeNotifier {
     }
   }
 
-  Future<void> _markDone(AssetEntity asset, {required bool deduped}) async {
+  Future<void> _markDone(AssetEntity asset, {required bool deduped, String? sha256}) async {
     if (deduped) {
       _dedupedCount++;
     } else {
@@ -505,7 +505,7 @@ class BackupEngine extends ChangeNotifier {
     }
     _doneCount++;
     _currentFileSent = _currentFileSize;
-    await store.markBackedUp({assetKey(asset): DateTime.now().millisecondsSinceEpoch});
+    await store.markBackedUp({assetKey(asset): DateTime.now().millisecondsSinceEpoch}, sha256: sha256);
     notifyListeners();
   }
 

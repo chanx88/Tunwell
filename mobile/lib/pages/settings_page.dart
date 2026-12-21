@@ -10,6 +10,7 @@ import '../models.dart';
 import '../services/backup_repository.dart';
 import '../services/device_identity.dart';
 import '../services/settings_store.dart';
+import 'cleanup_page.dart';
 import 'home_page.dart';
 
 /// 设置页：连接电脑（首次配对 / 同一台手机免配对重连）、检测连接、自动备份开关、立即备份
@@ -848,12 +849,26 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _buildBackupCard(ThemeData theme) {
     return _card(
       padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
-      child: ListTile(
-        leading: Icon(Icons.cloud_upload_outlined, color: theme.colorScheme.primary),
-        title: const Text('立即备份', style: TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: const Text('先选择要备份的照片和视频，再开始上传'),
-        trailing: const Icon(Icons.chevron_right_rounded),
-        onTap: () => Navigator.of(context).pop(true),
+      child: Column(
+        children: [
+          ListTile(
+            leading: Icon(Icons.cloud_upload_outlined, color: theme.colorScheme.primary),
+            title: const Text('立即备份', style: TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: const Text('先选择要备份的照片和视频，再开始上传'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).pop(true),
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: Icon(Icons.delete_sweep_outlined, color: theme.colorScheme.primary),
+            title: const Text('清理已备份原片', style: TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: const Text('删除手机上已备份到电脑的原片，释放手机空间'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => CleanupPage(store: store)),
+            ),
+          ),
+        ],
       ),
     );
   }

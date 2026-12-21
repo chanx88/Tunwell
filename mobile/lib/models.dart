@@ -277,7 +277,9 @@ class AppSettings {
     this.chargingOnly = false,
     this.lastBackupAt = 0,
     Map<String, int>? backedUp,
-  }) : backedUp = backedUp ?? <String, int>{};
+    Map<String, String>? backedUpSha,
+  })  : backedUp = backedUp ?? <String, int>{},
+        backedUpSha = backedUpSha ?? <String, String>{};
 
   final String primaryUrl;
   final String fallbackUrl;
@@ -300,6 +302,9 @@ class AppSettings {
   /// 本地已备份记录：key = `${assetId}:${modifiedMillis}`，value = 备份完成时间
   final Map<String, int> backedUp;
 
+  /// 本地已备份文件的 SHA-256（key 同上）：删除手机原片前用它与电脑端备份精确核对
+  final Map<String, String> backedUpSha;
+
   bool get paired => deviceToken.isNotEmpty && primaryUrl.isNotEmpty;
 
   AppSettings copyWith({
@@ -317,6 +322,7 @@ class AppSettings {
     bool? chargingOnly,
     int? lastBackupAt,
     Map<String, int>? backedUp,
+    Map<String, String>? backedUpSha,
   }) {
     return AppSettings(
       primaryUrl: primaryUrl ?? this.primaryUrl,
@@ -333,6 +339,7 @@ class AppSettings {
       chargingOnly: chargingOnly ?? this.chargingOnly,
       lastBackupAt: lastBackupAt ?? this.lastBackupAt,
       backedUp: backedUp ?? this.backedUp,
+      backedUpSha: backedUpSha ?? this.backedUpSha,
     );
   }
 }
