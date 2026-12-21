@@ -1133,3 +1133,8 @@ select.input {
 .push-fail {
   color: var(--red);
 }
+
+.sync-warn {
+  margin-top: 8px;
+  line-height: 1.5;
+}

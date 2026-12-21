@@ -12,6 +12,7 @@ import { startSyncService, INTERNAL_SYNC_PATH } from '../dist-electron/sync-serv
 import { sanitizeFileName, dateFolder } from '../dist-electron/sync-store';
 import { validateFeishuWebhook, buildTunnelMessage } from '../dist-electron/notify';
 import { startProxy } from '../dist-electron/proxy';
+import { probePublicSync } from '../dist-electron/public-probe';
 
 let failed = 0;
 function check(cond: unknown, msg: string) {
@@ -328,6 +329,76 @@ async function upload(
     } catch {
       /* ignore */
     }
+  }
+
+  console.log('公网地址探测（发现隧道被多台机器分流）:');
+  {
+    const makeRes = (status: number, body: string, contentType = 'application/json') =>
+      ({
+        ok: status >= 200 && status < 300,
+        status,
+        headers: new Headers({ 'content-type': contentType }),
+        text: async () => body,
+      }) as unknown as Response;
+    const okRes = () => makeRes(200, JSON.stringify({ ok: true, service: 'tunwell-sync', version: '0.0.9' }));
+    const htmlRes = () => makeRes(200, '<!DOCTYPE html><html lang="en"><head><title>RAGFlow</title></head></html>', 'text/html; charset=utf-8');
+    const sleep = async () => {};
+
+    let n = 0;
+    const allOk = await probePublicSync({
+      publicUrl: 'https://tunwell.example.com/',
+      times: 3,
+      intervalMs: 0,
+      sleep,
+      fetchImpl: (async () => okRes()) as unknown as typeof fetch,
+    });
+    check(allOk.ok === true && allOk.okCount === 3 && allOk.total === 3, '全部命中本机备份服务时探测正常');
+    check(/检测正常/.test(allOk.detail), '正常时给出检测正常文案');
+
+    n = 0;
+    const mixed = await probePublicSync({
+      publicUrl: 'https://tunwell.example.com',
+      times: 4,
+      intervalMs: 0,
+      sleep,
+      fetchImpl: (async () => (n++ % 2 === 0 ? okRes() : htmlRes())) as unknown as typeof fetch,
+    });
+    check(mixed.ok === false && mixed.okCount === 2 && mixed.total === 4, '一半请求返回网页时判定异常（okCount=2/4）');
+    check(/返回了网页/.test(mixed.detail), '异常详情指出返回的是网页');
+    check(/其他电脑|分流/.test(mixed.detail) && /cloudflared/.test(mixed.detail), '异常详情提示同一隧道有其他 cloudflared 在线');
+    check(!/临时域名/.test(mixed.detail), '异常详情不再误导为临时域名变化');
+
+    const down = await probePublicSync({
+      publicUrl: 'https://tunwell.example.com',
+      times: 2,
+      intervalMs: 0,
+      sleep,
+      fetchImpl: (async () => {
+        throw Object.assign(new Error('connect ECONNREFUSED'), { name: 'TypeError' });
+      }) as unknown as typeof fetch,
+    });
+    check(down.ok === false && down.okCount === 0 && /暂时无法访问/.test(down.detail), '全部失败时提示公网地址暂时无法访问');
+    check(/网络错误/.test(down.detail), '全部失败时带上具体原因');
+
+    const notFound = await probePublicSync({
+      publicUrl: 'https://tunwell.example.com',
+      times: 1,
+      intervalMs: 0,
+      sleep,
+      fetchImpl: (async () => makeRes(404, 'Not Found', 'text/plain')) as unknown as typeof fetch,
+    });
+    check(notFound.ok === false && /内部路由/.test(notFound.detail), '404 时提示未命中内部路由');
+
+    const timeout = await probePublicSync({
+      publicUrl: 'https://tunwell.example.com',
+      times: 1,
+      intervalMs: 0,
+      sleep,
+      fetchImpl: (async () => {
+        throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+      }) as unknown as typeof fetch,
+    });
+    check(timeout.ok === false && /请求超时/.test(timeout.detail), '超时时提示请求超时');
   }
 
   console.log(failed ? `\n失败 ${failed} 项` : '\n全部通过');

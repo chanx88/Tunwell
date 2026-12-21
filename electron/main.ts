@@ -25,6 +25,7 @@ import { initUpdater, checkForUpdates, installUpdate, pauseUpdate, resumeUpdate,
 import { saveToken, loadToken, clearToken, tokenStatus } from './credentials';
 import { startSyncService, INTERNAL_SYNC_PATH } from './sync-service';
 import type { SyncServiceHandle } from './sync-service';
+import { probePublicSync } from './public-probe';
 import {
   validateFeishuWebhook,
   saveFeishuWebhook,
@@ -34,7 +35,7 @@ import {
   buildTunnelMessage,
   sendFeishuText,
 } from './notify';
-import type { AppConfig, RuntimeState, UpdateState, TokenStatus, SyncState, SyncPushResult, SyncFileInfo } from './types';
+import type { AppConfig, RuntimeState, UpdateState, TokenStatus, SyncState, SyncPushResult, SyncFileInfo, SyncPublicCheck } from './types';
 import type { BrowserWindowConstructorOptions } from 'electron';
 
 type CodedError = Error & { code?: string; cancelled?: boolean };
@@ -55,6 +56,8 @@ let syncHandle: SyncServiceHandle | null = null;
 let syncKey = '';
 let syncError: string | null = null;
 let lastPush: SyncPushResult | null = null;
+let publicCheck: SyncPublicCheck | null = null;
+let publicProbeSeq = 0;
 let currentUpdate: UpdateState = {
   status: 'idle',
   version: null,
@@ -156,6 +159,7 @@ function syncSnapshot(): SyncState {
     chunkSize: 8 * 1024 * 1024,
     lastPush,
     webhook: feishuStatus(),
+    publicCheck,
   };
 }
 
@@ -504,6 +508,8 @@ function cancelRetryWait() {
 function cleanup() {
   cancelRetryWait();
   stopSleepGuard();
+  publicProbeSeq += 1;
+  publicCheck = null;
   if (tunnelHandle) {
     tunnelHandle.stop();
     tunnelHandle = null;
@@ -514,6 +520,24 @@ function cleanup() {
     proxyHandle.close();
     proxyHandle = null;
   }
+  broadcastSync();
+}
+
+/** 隧道启动后从公网侧探测几次，发现“同一固定域名被其他机器分流”等问题 */
+async function runPublicProbe(url: string) {
+  const seq = ++publicProbeSeq;
+  publicCheck = null;
+  broadcastSync();
+  const res = await probePublicSync({ publicUrl: url });
+  if (seq !== publicProbeSeq) return;
+  publicCheck = res;
+  if (res.ok) {
+    pushLog(`[sync] ${res.detail}`);
+  } else {
+    pushLog(`[sync] ${res.detail}`);
+    notify('Tunwell 公网地址异常', '公网地址返回的不是本机 Tunwell 备份服务，请查看应用内提示');
+  }
+  broadcastSync();
 }
 
 async function startFlow(rawConfig: AppConfig): Promise<RuntimeState> {
@@ -622,6 +646,8 @@ async function startFlow(rawConfig: AppConfig): Promise<RuntimeState> {
     if (cfg.pushOnTunnelStart && feishuStatus().configured) {
       void pushAddress('auto');
     }
+    // 从公网侧探测本机备份服务是否可达（后台执行，不阻塞启动）
+    void runPublicProbe(tunnel.url);
   } catch (err) {
     if (err && (err as CodedError).cancelled) return snapshot();
     pushLog(`[error] ${err.message}`);

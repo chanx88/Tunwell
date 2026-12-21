@@ -10,7 +10,7 @@ const EMPTY_UPDATE: UpdateState = {
 const EMPTY_SYNC: SyncState = {
   running: false, port: null, error: null, lanUrls: [], backupDir: '', pairCode: null, devices: [], recent: [],
   fileCount: 0, totalBytes: 0, freeBytes: null, chunkSize: 8 * 1024 * 1024, lastPush: null,
-  webhook: { configured: false, encryptionAvailable: false },
+  webhook: { configured: false, encryptionAvailable: false }, publicCheck: null,
 };
 
 function formatBytes(n: number): string {
@@ -552,6 +552,12 @@ export default function App() {
                     </div>
                   ) : (
                     <div className="sync-muted">启动隧道后生成；配置飞书推送后，地址变化会自动发给你</div>
+                  )}
+                  {publicUrl && sync.publicCheck && !sync.publicCheck.ok && (
+                    <div className="alert alert-error sync-warn">{sync.publicCheck.detail}</div>
+                  )}
+                  {publicUrl && sync.publicCheck && sync.publicCheck.ok && (
+                    <div className="sync-muted">公网地址检测正常（{sync.publicCheck.okCount}/{sync.publicCheck.total}）</div>
                   )}
                 </div>
                 <div className="sync-item">

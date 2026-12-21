@@ -36,8 +36,48 @@ class NetworkException extends SyncException {
 /// 地址不可用：隧道重启后临时域名已变化、地址填错、电脑端未启动等
 class EndpointChangedException extends SyncException {
   EndpointChangedException([
-    super.message = '连接失败：服务器地址可能已变化（隧道重启后临时域名会改变），或电脑端未启动备份服务',
+    super.message = '连接失败：服务器地址可能已变化，或电脑端未启动备份服务',
   ]);
+}
+
+/// 当服务端返回的不是备份服务 JSON（网页 / 网关错误页 / 纯文本）时，结合状态码与响应体
+/// 给出可操作的错误提示。纯函数，便于单测。
+SyncException failureForNonJsonResponse({
+  required int status,
+  String? body,
+  String? contentType,
+  String? code,
+}) {
+  if (code == 'NOT_FOUND') {
+    return EndpointChangedException(
+      '连接失败：服务器地址路径不正确（HTTP 404）。请只填写域名根地址（例如 https://tunwell.example.com），App 会自动补全 /__tunwell/sync',
+    );
+  }
+  final text = (body ?? '').toLowerCase();
+  final isHtml = (contentType ?? '').toLowerCase().contains('text/html') ||
+      text.contains('<html') ||
+      text.contains('<!doctype');
+  if (isHtml) {
+    return EndpointChangedException(
+      '连接失败：该地址返回的是网页而不是 Tunwell 备份服务。常见原因：'
+      '1) 同一个固定域名隧道在其他电脑上还有 cloudflared 在线（Cloudflare 会把请求随机转到那台电脑）；'
+      '2) 域名的 Public Hostname 没有指向本机代理端口；'
+      '3) 电脑端 Tunwell 未启动隧道',
+    );
+  }
+  if (status == 404) {
+    return EndpointChangedException(
+      '连接失败：服务器上找不到备份服务接口（HTTP 404）。请确认电脑端 Tunwell 已开启「手机备份」，且固定域名的 Public Hostname 指向本机代理端口',
+    );
+  }
+  if (status == 502 || status == 503 || status == 504 || status == 530) {
+    return EndpointChangedException(
+      '连接失败：电脑端隧道当前不可用（HTTP $status），请确认电脑端 Tunwell 正在运行且隧道已启动',
+    );
+  }
+  return EndpointChangedException(
+    '连接失败：服务器地址可能已变化或电脑端未启动备份服务（HTTP $status）',
+  );
 }
 
 /// Token 无效 / 设备已被移除，需要重新配对
@@ -90,57 +130,88 @@ class SyncApi {
     Object? body,
     Map<String, String>? headers,
   }) async {
-    Response<String> res;
-    try {
-      res = await _dio.request<String>(
-        '$baseUrl$path',
-        data: body,
-        options: Options(method: method, headers: {..._auth, ...?headers}),
-      );
-    } on DioException catch (e) {
-      throw _mapDioError(e);
-    }
-    Map<String, dynamic>? json;
-    final text = res.data ?? '';
-    if (text.isNotEmpty) {
+    const maxAttempts = 3;
+    for (var attempt = 1; ; attempt++) {
+      Response<String> res;
       try {
-        final decoded = jsonDecode(text);
-        if (decoded is Map) json = Map<String, dynamic>.from(decoded);
-      } catch (_) {
-        /* 非 JSON（如 Cloudflare 错误页 / 代理 404 文本） */
+        res = await _dio.request<String>(
+          '$baseUrl$path',
+          data: body,
+          options: Options(method: method, headers: {..._auth, ...?headers}),
+        );
+      } on DioException catch (e) {
+        throw _mapDioError(e);
       }
-    }
-    final status = res.statusCode ?? 0;
-    if (status >= 200 && status < 300 && json != null) return json;
+      Map<String, dynamic>? json;
+      final text = res.data ?? '';
+      if (text.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(text);
+          if (decoded is Map) json = Map<String, dynamic>.from(decoded);
+        } catch (_) {
+          /* 非 JSON（如 Cloudflare 错误页 / 代理 404 文本 / 其他服务的网页） */
+        }
+      }
+      final status = res.statusCode ?? 0;
+      if (status >= 200 && status < 300 && json != null) return json;
 
-    final code = json?['code']?.toString();
-    final msg = json?['error']?.toString();
-    if (status == 401) throw UnauthorizedException(msg ?? '设备未授权或已被移除，请在电脑端重新生成配对码后重新配对');
-    if (json == null || code == 'NOT_FOUND') throw EndpointChangedException();
-    throw SyncException(msg ?? '服务器返回错误（HTTP $status）',
-        code: code, status: status, received: (json['received'] as num?)?.toInt());
+      final code = json?['code']?.toString();
+      final msg = json?['error']?.toString();
+      if (status == 401) {
+        throw UnauthorizedException(msg ?? '设备未授权或已被移除，请在电脑端重新生成配对码后重新配对');
+      }
+      if (json != null && code != 'NOT_FOUND') {
+        throw SyncException(msg ?? '服务器返回错误（HTTP $status）',
+            code: code, status: status, received: (json['received'] as num?)?.toInt());
+      }
+      // 非 JSON 响应可能是隧道被其他机器分流（随机返回别的网页）或刚启动的网关错误页，重试几次
+      if (json == null && attempt < maxAttempts) {
+        await Future<void>.delayed(Duration(milliseconds: 400 * attempt));
+        continue;
+      }
+      throw failureForNonJsonResponse(
+        status: status,
+        body: text,
+        contentType: res.headers.value('content-type'),
+        code: code,
+      );
+    }
   }
 
   SyncException _mapDioError(DioException e) {
     final res = e.response;
     if (res != null) {
-      Map<String, dynamic>? json;
       final data = res.data;
+      String? text;
+      Map<String, dynamic>? json;
       if (data is Map) {
         json = Map<String, dynamic>.from(data);
-      } else if (data is String && data.isNotEmpty) {
-        try {
-          final d = jsonDecode(data);
-          if (d is Map) json = Map<String, dynamic>.from(d);
-        } catch (_) {}
+        text = jsonEncode(data);
+      } else if (data is String) {
+        text = data;
+        if (data.isNotEmpty) {
+          try {
+            final d = jsonDecode(data);
+            if (d is Map) json = Map<String, dynamic>.from(d);
+          } catch (_) {}
+        }
       }
       final status = res.statusCode ?? 0;
       final code = json?['code']?.toString();
       final msg = json?['error']?.toString();
-      if (status == 401) return UnauthorizedException(msg ?? '设备未授权或已被移除，请在电脑端重新生成配对码后重新配对');
-      if (json == null || code == 'NOT_FOUND') return EndpointChangedException();
-      return SyncException(msg ?? '服务器返回错误（HTTP $status）',
-          code: code, status: status, received: (json['received'] as num?)?.toInt());
+      if (status == 401) {
+        return UnauthorizedException(msg ?? '设备未授权或已被移除，请在电脑端重新生成配对码后重新配对');
+      }
+      if (json != null && code != 'NOT_FOUND') {
+        return SyncException(msg ?? '服务器返回错误（HTTP $status）',
+            code: code, status: status, received: (json['received'] as num?)?.toInt());
+      }
+      return failureForNonJsonResponse(
+        status: status,
+        body: text,
+        contentType: res.headers.value('content-type'),
+        code: code,
+      );
     }
     switch (e.type) {
       case DioExceptionType.connectionTimeout:
@@ -211,7 +282,13 @@ class SyncApi {
         throw OffsetMismatchException(received, json?['error']?.toString());
       }
       if (status == 401) throw UnauthorizedException(json?['error']?.toString() ?? '设备未授权或已被移除，请在电脑端重新生成配对码后重新配对');
-      if (json == null) throw EndpointChangedException();
+      if (json == null) {
+        throw failureForNonJsonResponse(
+          status: status,
+          body: text,
+          contentType: resp.headers.contentType?.mimeType,
+        );
+      }
       throw SyncException(json['error']?.toString() ?? '上传分片失败（HTTP $status）',
           code: json['code']?.toString(), status: status);
     } on SyncException {

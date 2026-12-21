@@ -93,6 +93,15 @@ export interface SyncWebhookStatus {
 }
 
 /** 手机备份面板状态（主进程 → 渲染层） */
+/** 公网侧健康探测结果（用于发现隧道被多台机器/多个 connector 分流等异常） */
+export interface SyncPublicCheck {
+  ok: boolean;
+  checkedAt: number;
+  okCount: number;
+  total: number;
+  detail: string;
+}
+
 export interface SyncState {
   running: boolean;
   port: number | null;
@@ -109,6 +118,8 @@ export interface SyncState {
   chunkSize: number;
   lastPush: SyncPushResult | null;
   webhook: SyncWebhookStatus;
+  /** 最近一次公网地址探测结果；隧道未运行或尚未完成探测时为 null */
+  publicCheck: SyncPublicCheck | null;
 }
 
 /** Token 仅在主进程内通过 safeStorage 加密存取，绝不下发到渲染层，故不放进 AppConfig */
