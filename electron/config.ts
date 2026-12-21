@@ -16,6 +16,11 @@ const DEFAULTS: AppConfig = {
   routes: [{ path: '/', target: 'http://127.0.0.1:5173', dir: '', type: 'proxy', stripPrefix: false }],
   tunnelMode: 'quick',
   hostname: '',
+  syncEnabled: true,
+  syncPort: 9527,
+  backupDir: '',
+  syncLan: true,
+  pushOnTunnelStart: true,
 };
 
 function configPath() {
@@ -65,6 +70,9 @@ function sanitize(input: Partial<AppConfig> | null | undefined): AppConfig {
           };
         })
     : [];
+  const rawSyncPort = Number(cfg.syncPort);
+  const syncPort = Number.isInteger(rawSyncPort) && rawSyncPort >= 1024 && rawSyncPort <= 65535 ? rawSyncPort : DEFAULTS.syncPort;
+  const rawBackupDir = String(cfg.backupDir ?? '').trim();
   return {
     proxyPort,
     protocol: cfg.protocol === 'quic' ? 'quic' : 'http2',
@@ -75,6 +83,12 @@ function sanitize(input: Partial<AppConfig> | null | undefined): AppConfig {
     routes,
     tunnelMode: cfg.tunnelMode === 'named' ? 'named' : 'quick',
     hostname: cfg.tunnelMode === 'named' ? normalizeHostname(cfg.hostname) : '',
+    syncEnabled: cfg.syncEnabled !== false,
+    syncPort,
+    // 只接受绝对路径；空串或非法值回退为空（运行时使用默认目录）
+    backupDir: rawBackupDir && path.isAbsolute(rawBackupDir) ? path.resolve(rawBackupDir) : '',
+    syncLan: cfg.syncLan !== false,
+    pushOnTunnelStart: cfg.pushOnTunnelStart !== false,
   };
 }
 

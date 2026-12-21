@@ -23,7 +23,7 @@
     "start": "tsx scripts/start-electron.ts",
     "build": "npm run build:electron && vite build",
     "pretest": "npm run build:electron",
-    "test": "tsx scripts/test-proxy.ts",
+    "test": "tsx scripts/test-proxy.ts && tsx scripts/test-sync.ts",
     "smoke": "tsx scripts/smoke-test.ts",
     "demo": "tsx scripts/demo-services.ts",
     "pack": "npm run build && electron-builder --dir",

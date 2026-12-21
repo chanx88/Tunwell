@@ -1,0 +1,335 @@
+'use strict';
+/**
+ * 离线单元测试：手机备份服务（同步协议 / 落盘 / 鉴权 / 推送文案），不依赖 cloudflared 与外网
+ * 用法: npm test（在 test-proxy 之后执行）
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { startSyncService, INTERNAL_SYNC_PATH } from '../dist-electron/sync-service';
+import { sanitizeFileName, dateFolder } from '../dist-electron/sync-store';
+import { validateFeishuWebhook, buildTunnelMessage } from '../dist-electron/notify';
+import { startProxy } from '../dist-electron/proxy';
+
+let failed = 0;
+function check(cond: unknown, msg: string) {
+  if (cond) {
+    console.log(`  ✓ ${msg}`);
+  } else {
+    failed++;
+    console.error(`  ✗ ${msg}`);
+  }
+}
+
+function sha256(buf: Buffer): string {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+interface Res {
+  status: number;
+  json: any;
+  text: string;
+}
+
+function req(
+  port: number,
+  method: string,
+  urlPath: string,
+  opts: { token?: string; body?: Buffer | string | object; headers?: Record<string, string | number> } = {}
+): Promise<Res> {
+  return new Promise((resolve, reject) => {
+    const headers: Record<string, string | number> = { ...(opts.headers || {}) };
+    let payload: Buffer | null = null;
+    if (opts.body !== undefined) {
+      if (Buffer.isBuffer(opts.body)) payload = opts.body;
+      else if (typeof opts.body === 'string') payload = Buffer.from(opts.body);
+      else {
+        payload = Buffer.from(JSON.stringify(opts.body));
+        headers['Content-Type'] = 'application/json';
+      }
+      headers['Content-Length'] = payload.length;
+    }
+    if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+    const r = http.request({ host: '127.0.0.1', port, method, path: urlPath, headers, timeout: 10000 }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let json: any = null;
+        try {
+          json = JSON.parse(text);
+        } catch {
+          /* 非 JSON */
+        }
+        resolve({ status: res.statusCode || 0, json, text });
+      });
+    });
+    r.on('error', reject);
+    r.on('timeout', () => r.destroy(new Error('timeout')));
+    if (payload) r.write(payload);
+    r.end();
+  });
+}
+
+function makeBuffer(size: number, seed: number): Buffer {
+  const buf = Buffer.alloc(size);
+  for (let i = 0; i < size; i += 1) buf[i] = (i * 31 + seed * 17) & 0xff;
+  return buf;
+}
+
+const CHUNK = 64 * 1024;
+
+/** 走完整上传流程；返回 init / complete 的响应，便于断言 */
+async function upload(
+  port: number,
+  base: string,
+  token: string,
+  name: string,
+  content: Buffer,
+  opts: { sha?: string; mime?: string; mtime?: number; chunk?: number } = {}
+) {
+  const chunk = opts.chunk ?? CHUNK;
+  const sha = opts.sha || sha256(content);
+  const init = await req(port, 'POST', `${base}/api/upload/init`, {
+    token,
+    body: { sha256: sha, size: content.length, name, mtime: opts.mtime ?? Date.UTC(2025, 4, 20, 10, 0, 0), mime: opts.mime || 'image/jpeg' },
+  });
+  if (init.status !== 200 || init.json.existed) return { init, complete: null as Res | null };
+  const sid = init.json.sessionId as string;
+  let offset = init.json.offset as number;
+  while (offset < content.length) {
+    const end = Math.min(content.length, offset + chunk);
+    const r = await req(port, 'PUT', `${base}/api/upload/${sid}/chunk?offset=${offset}`, { token, body: content.subarray(offset, end) });
+    if (r.status !== 200) throw new Error(`chunk failed at ${offset}: ${r.status} ${r.text}`);
+    offset = r.json.received;
+  }
+  const complete = await req(port, 'POST', `${base}/api/upload/${sid}/complete`, { token, body: {} });
+  return { init, complete };
+}
+
+(async () => {
+  console.log('纯函数:');
+  check(sanitizeFileName('../../etc/passwd') === 'passwd', '文件名去掉路径穿越（../../etc/passwd → passwd）');
+  check(sanitizeFileName('..\\..\\win\\evil.jpg') === 'evil.jpg', '文件名处理 Windows 反斜杠路径');
+  check(sanitizeFileName('a:b*c?.jpg') === 'a_b_c_.jpg', '文件名替换 Windows 非法字符');
+  check(sanitizeFileName('CON.jpg') === '_CON.jpg', '文件名规避 Windows 保留设备名');
+  check(sanitizeFileName('  ...  ') === 'file', '空文件名回退为 file');
+  check(sanitizeFileName('x'.repeat(300) + '.jpg').length <= 150, '超长文件名被截断并保留扩展名');
+  const d = dateFolder(Date.UTC(2025, 4, 20, 10, 0, 0));
+  check(/^\d{4}\/\d{2}$/.test(d), `按 mtime 归入 年/月 目录（${d}）`);
+  check(validateFeishuWebhook('https://open.feishu.cn/open-apis/bot/v2/hook/abc-123') === null, '合法飞书 Webhook 通过校验');
+  check(validateFeishuWebhook('https://open.larksuite.com/open-apis/bot/v2/hook/abc-123') === null, '合法 Lark Webhook 通过校验');
+  check(validateFeishuWebhook('http://open.feishu.cn/open-apis/bot/v2/hook/abc') !== null, '非 https 的 Webhook 被拒绝');
+  check(validateFeishuWebhook('https://evil.example.com/open-apis/bot/v2/hook/abc') !== null, '非飞书域名的 Webhook 被拒绝');
+  const msg = buildTunnelMessage({
+    publicUrl: 'https://abc-def.trycloudflare.com',
+    lanUrls: ['http://192.168.1.5:9527'],
+    mode: 'quick',
+    serverName: 'OldPC',
+    now: Date.UTC(2025, 4, 20, 2, 0, 0),
+  });
+  check(msg.includes('https://abc-def.trycloudflare.com') && msg.includes('http://192.168.1.5:9527'), '推送文案包含公网与局域网地址');
+  check(msg.includes('每次重启隧道都会变化'), '临时域名文案提示地址会变化');
+  const msgNamed = buildTunnelMessage({ publicUrl: 'https://tunwell.example.com', lanUrls: [], mode: 'named', now: 0 });
+  check(!msgNamed.includes('每次重启隧道都会变化'), '固定域名文案不提示地址变化');
+
+  const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunwell-sync-'));
+  const logs: string[] = [];
+  const uploaded: string[] = [];
+  let svc: any = await startSyncService({
+    port: 0,
+    host: '127.0.0.1',
+    backupDir,
+    serverName: 'TestPC',
+    version: '1.2.3',
+    chunkSize: CHUNK,
+    maxChunkSize: CHUNK * 2,
+    onLog: (m) => logs.push(m),
+    onFileUploaded: (e) => uploaded.push(e.relPath),
+  });
+  const port: number = svc.port;
+  let token = '';
+
+  try {
+    console.log('配对与鉴权:');
+    let r = await req(port, 'GET', '/api/health');
+    check(r.status === 200 && r.json.ok === true && r.json.service === 'tunwell-sync', '健康检查无需鉴权');
+
+    r = await req(port, 'GET', '/api/me');
+    check(r.status === 401, '未带 Token 访问 /api/me 返回 401');
+
+    r = await req(port, 'GET', '/api/me', { token: 'not-a-real-token' });
+    check(r.status === 401, '伪造 Token 返回 401');
+
+    r = await req(port, 'POST', '/api/pair', { body: { code: '000000', deviceName: 'Pixel 8' } });
+    check(r.status === 401 && r.json.code === 'PAIR_EXPIRED', '未生成配对码时配对失败');
+
+    const pair = svc.newPairCode();
+    check(/^\d{6}$/.test(pair.code) && pair.expiresAt > Date.now(), '生成 6 位配对码且带过期时间');
+
+    r = await req(port, 'POST', '/api/pair', { body: { code: '000000', deviceName: 'Pixel 8' } });
+    check(r.status === 401 && r.json.code === 'PAIR_INVALID', '错误配对码返回 401');
+
+    r = await req(port, 'POST', '/api/pair', { body: { code: pair.code, deviceName: 'Pixel 8' } });
+    check(r.status === 200 && typeof r.json.deviceToken === 'string' && r.json.deviceToken.length >= 40, '正确配对码返回设备 Token');
+    check(r.json.serverName === 'TestPC' && r.json.chunkSize === CHUNK, '配对响应包含服务器名与分片大小');
+    token = r.json.deviceToken;
+    const deviceId = r.json.deviceId;
+
+    r = await req(port, 'POST', '/api/pair', { body: { code: pair.code, deviceName: 'Another' } });
+    check(r.status === 401, '配对码一次性使用，第二次失效');
+
+    r = await req(port, 'GET', '/api/me', { token });
+    check(r.status === 200 && r.json.serverName === 'TestPC' && r.json.version === '1.2.3', '带 Token 访问 /api/me 成功');
+
+    const devicesFile = path.join(backupDir, '.tunwell', 'devices.json');
+    const devicesRaw = fs.readFileSync(devicesFile, 'utf8');
+    check(!devicesRaw.includes(token), '设备文件不保存 Token 明文（仅存 sha256）');
+    check(devicesRaw.includes(sha256(Buffer.from(token))), '设备文件保存的是 Token 的 sha256');
+
+    console.log('分片上传与断点续传:');
+    const fileA = makeBuffer(CHUNK * 3 + 1234, 1);
+    const shaA = sha256(fileA);
+    r = await req(port, 'POST', '/api/upload/init', { token, body: { sha256: 'bad', size: fileA.length, name: 'a.jpg' } });
+    check(r.status === 400, '非法 sha256 被拒绝');
+
+    r = await req(port, 'POST', '/api/upload/init', { token, body: { sha256: shaA, size: fileA.length, name: 'IMG_0001.jpg', mtime: Date.UTC(2025, 4, 20, 10, 0, 0), mime: 'image/jpeg' } });
+    check(r.status === 200 && r.json.existed === false && r.json.offset === 0 && r.json.chunkSize === CHUNK, 'init 创建上传会话');
+    const sidA = r.json.sessionId;
+
+    r = await req(port, 'PUT', `/api/upload/${sidA}/chunk?offset=0`, { token, body: fileA.subarray(0, CHUNK) });
+    check(r.status === 200 && r.json.received === CHUNK, '上传第 1 片成功');
+
+    r = await req(port, 'PUT', `/api/upload/${sidA}/chunk?offset=0`, { token, body: fileA.subarray(0, CHUNK) });
+    check(r.status === 200 && r.json.received === CHUNK, '重复上传同一分片幂等成功（响应丢失后的重试）');
+
+    r = await req(port, 'PUT', `/api/upload/${sidA}/chunk?offset=${CHUNK * 2}`, { token, body: fileA.subarray(CHUNK * 2, CHUNK * 3) });
+    check(r.status === 409 && r.json.received === CHUNK && r.json.code === 'OFFSET_MISMATCH', '跳过分片返回 409 并告知已接收偏移');
+
+    r = await req(port, 'PUT', `/api/upload/${sidA}/chunk?offset=${CHUNK}`, { token, body: fileA.subarray(CHUNK, CHUNK * 2) });
+    check(r.status === 200 && r.json.received === CHUNK * 2, '继续上传第 2 片成功');
+
+    r = await req(port, 'POST', `/api/upload/${sidA}/complete`, { token, body: {} });
+    check(r.status === 409 && r.json.code === 'INCOMPLETE' && r.json.received === CHUNK * 2, '未传完就 complete 返回 409 INCOMPLETE');
+
+    r = await req(port, 'GET', `/api/upload/${sidA}`, { token });
+    check(r.status === 200 && r.json.received === CHUNK * 2 && r.json.size === fileA.length, '查询会话返回断点偏移');
+
+    r = await req(port, 'PUT', `/api/upload/${sidA}/chunk?offset=${CHUNK * 2}`, { token, body: fileA.subarray(CHUNK * 2, CHUNK * 3) });
+    check(r.status === 200, '上传第 3 片成功');
+    r = await req(port, 'PUT', `/api/upload/${sidA}/chunk?offset=${CHUNK * 3}`, { token, body: fileA.subarray(CHUNK * 3) });
+    check(r.status === 200 && r.json.received === fileA.length, '上传最后一片成功');
+
+    r = await req(port, 'POST', `/api/upload/${sidA}/complete`, { token, body: {} });
+    check(r.status === 200 && r.json.verified === true && r.json.existed === false, 'complete 校验通过并归档');
+    check(typeof r.json.relPath === 'string' && r.json.relPath.endsWith('IMG_0001.jpg'), `落盘路径正确（${r.json.relPath}）`);
+    const savedA = path.join(backupDir, ...String(r.json.relPath).split('/'));
+    check(fs.existsSync(savedA) && sha256(fs.readFileSync(savedA)) === shaA, '落盘文件内容与 SHA-256 一致');
+    check(!fs.existsSync(path.join(backupDir, '.tunwell', 'uploads', `${sidA}.part`)), '完成后临时分片文件被清理');
+    check(uploaded.length === 1, 'onFileUploaded 回调触发一次');
+
+    r = await req(port, 'POST', '/api/upload/init', { token, body: { sha256: shaA, size: fileA.length, name: 'IMG_0001.jpg' } });
+    check(r.status === 200 && r.json.existed === true && r.json.file.relPath.endsWith('IMG_0001.jpg'), '相同内容再次 init 直接命中已有文件（秒传去重）');
+
+    console.log('校验失败与异常:');
+    const wrongContent = makeBuffer(1000, 9);
+    const fileBad = await upload(port, '', token, 'bad.jpg', wrongContent, { sha: sha256(Buffer.from('something else')) });
+    check(fileBad.complete?.status === 409 && fileBad.complete?.json.code === 'CHECKSUM_MISMATCH', 'SHA-256 不一致返回 409 CHECKSUM_MISMATCH');
+    check(!fs.existsSync(path.join(backupDir, '.tunwell', 'uploads', `${fileBad.init.json.sessionId}.part`)), '校验失败的临时文件被清理');
+    r = await req(port, 'GET', '/api/me', { token });
+    check(r.json.fileCount === 1, '校验失败的文件不计入索引');
+
+    console.log('文件名安全与冲突处理:');
+    const evil = await upload(port, '', token, '../../evil.jpg', makeBuffer(2000, 2));
+    check(evil.complete?.status === 200 && evil.complete.json.relPath.endsWith('/evil.jpg') && !evil.complete.json.relPath.includes('..'), `路径穿越文件名被清洗（${evil.complete?.json.relPath}）`);
+    const evilPath = path.resolve(backupDir, ...String(evil.complete.json.relPath).split('/'));
+    check(evilPath.startsWith(path.resolve(backupDir) + path.sep), '清洗后的文件仍在备份目录内');
+
+    const dup1 = await upload(port, '', token, 'same.jpg', makeBuffer(3000, 3));
+    const dup2 = await upload(port, '', token, 'same.jpg', makeBuffer(3000, 4));
+    check(dup1.complete?.status === 200 && dup2.complete?.status === 200, '同名不同内容均可上传');
+    check(dup1.complete.json.relPath !== dup2.complete.json.relPath && dup2.complete.json.relPath.includes('same (1).jpg'), `同名文件自动改名（${dup2.complete.json.relPath}）`);
+
+    r = await req(port, 'GET', '/api/files?limit=10', { token });
+    check(r.status === 200 && Array.isArray(r.json.files) && r.json.files.length === 4, '文件列表返回全部已备份条目');
+    check(r.json.files[0].backedUpAt >= r.json.files[r.json.files.length - 1].backedUpAt, '文件列表按备份时间倒序');
+
+    console.log('经本地代理的内部路由（模拟隧道转发）:');
+    const proxy: any = await startProxy({
+      port: 0,
+      routes: [
+        { path: INTERNAL_SYNC_PATH, target: `http://127.0.0.1:${port}`, dir: '', type: 'proxy', stripPrefix: true, enabled: true },
+        { path: '/', target: 'http://127.0.0.1:1', dir: '', type: 'proxy', stripPrefix: false, enabled: true },
+      ],
+    });
+    try {
+      r = await req(proxy.port, 'GET', `${INTERNAL_SYNC_PATH}/api/health`);
+      check(r.status === 200 && r.json.service === 'tunwell-sync', '经代理访问 /__tunwell/sync/api/health 成功');
+      r = await req(proxy.port, 'GET', `${INTERNAL_SYNC_PATH}/api/me`, { token });
+      check(r.status === 200 && r.json.serverName === 'TestPC', '经代理携带 Token 访问 /api/me 成功');
+      const viaProxy = await upload(proxy.port, INTERNAL_SYNC_PATH, token, 'proxy.jpg', makeBuffer(CHUNK + 500, 5));
+      check(viaProxy.complete?.status === 200 && viaProxy.complete.json.verified === true, '经代理完成分片上传与校验');
+    } finally {
+      proxy.close();
+    }
+
+    console.log('服务重启后的断点续传与设备持久化:');
+    const fileC = makeBuffer(CHUNK * 2 + 100, 6);
+    r = await req(port, 'POST', '/api/upload/init', { token, body: { sha256: sha256(fileC), size: fileC.length, name: 'resume.jpg', mtime: Date.now() } });
+    const sidC = r.json.sessionId;
+    r = await req(port, 'PUT', `/api/upload/${sidC}/chunk?offset=0`, { token, body: fileC.subarray(0, CHUNK) });
+    check(r.status === 200, '重启前上传第 1 片');
+
+    svc.close();
+    svc = await startSyncService({ port: 0, host: '127.0.0.1', backupDir, serverName: 'TestPC', version: '1.2.3', chunkSize: CHUNK, maxChunkSize: CHUNK * 2 });
+    const port2: number = svc.port;
+
+    r = await req(port2, 'GET', '/api/me', { token });
+    check(r.status === 200 && r.json.fileCount === 5, '重启后设备 Token 仍有效且索引已加载');
+
+    r = await req(port2, 'POST', '/api/upload/init', { token, body: { sha256: sha256(fileC), size: fileC.length, name: 'resume.jpg' } });
+    check(r.status === 200 && r.json.existed === false && r.json.offset === CHUNK && r.json.sessionId === sidC, '重启后 init 复用未完成会话并返回断点偏移');
+    r = await req(port2, 'PUT', `/api/upload/${sidC}/chunk?offset=${CHUNK}`, { token, body: fileC.subarray(CHUNK, CHUNK * 2) });
+    check(r.status === 200 && r.json.received === CHUNK * 2, '重启后继续上传第 2 片');
+    r = await req(port2, 'PUT', `/api/upload/${sidC}/chunk?offset=${CHUNK * 2}`, { token, body: fileC.subarray(CHUNK * 2) });
+    r = await req(port2, 'POST', `/api/upload/${sidC}/complete`, { token, body: {} });
+    check(r.status === 200 && r.json.verified === true, '重启后续传完成并校验通过');
+
+    r = await req(port2, 'DELETE', `/api/upload/${sidC}`, { token });
+    check(r.status === 404, '已完成的会话被清理，无法再次操作');
+
+    console.log('设备移除与配对锁定:');
+    check(svc.removeDevice(deviceId) === true, 'removeDevice 移除已配对设备');
+    r = await req(port2, 'GET', '/api/me', { token });
+    check(r.status === 401, '被移除设备的 Token 立即失效');
+
+    const pair2 = svc.newPairCode();
+    for (let i = 0; i < 5; i += 1) {
+      const wrong = pair2.code === '000000' ? '111111' : '000000';
+      r = await req(port2, 'POST', '/api/pair', { body: { code: wrong, deviceName: 'Brute' } });
+    }
+    check(r.status === 401, '连续输错配对码返回 401');
+    r = await req(port2, 'POST', '/api/pair', { body: { code: pair2.code, deviceName: 'Brute' } });
+    check(r.status === 429 && r.json.code === 'PAIR_LOCKED', '连续输错 5 次后配对锁定（即使配对码正确也返回 429）');
+    check(svc.newPairCode().code === '', '锁定时不再生成新配对码');
+  } catch (err) {
+    failed++;
+    console.error('  ✗ 测试异常:', err);
+  } finally {
+    try {
+      svc.close();
+    } catch {
+      /* ignore */
+    }
+    try {
+      fs.rmSync(backupDir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  console.log(failed ? `\n失败 ${failed} 项` : '\n全部通过');
+  setTimeout(() => process.exit(failed ? 1 : 0), 200);
+})();

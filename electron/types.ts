@@ -38,6 +38,77 @@ export interface AppConfig {
   tunnelMode: TunnelMode;
   /** Named Tunnel 绑定的固定域名，例如 tunwell.example.com */
   hostname: string;
+  /** 是否启用手机备份服务（局域网 / 隧道均可访问） */
+  syncEnabled: boolean;
+  /** 手机备份服务端口（默认 9527，被占用自动顺延） */
+  syncPort: number;
+  /** 手机备份保存目录；空串表示使用默认目录（用户主目录下 TunwellBackup） */
+  backupDir: string;
+  /** 是否允许同一局域网内的手机直连备份服务 */
+  syncLan: boolean;
+  /** 隧道启动成功后是否自动把公网地址推送到飞书机器人 */
+  pushOnTunnelStart: boolean;
+}
+
+/** 已配对手机设备（不含 Token 哈希，可安全下发渲染层） */
+export interface SyncDeviceInfo {
+  id: string;
+  name: string;
+  createdAt: number;
+  lastSeenAt: number;
+}
+
+/** 已备份文件索引条目 */
+export interface SyncFileInfo {
+  id: string;
+  sha256: string;
+  size: number;
+  /** 手机上的原始文件名 */
+  name: string;
+  /** 相对备份根目录的落盘路径（统一用 / 分隔） */
+  relPath: string;
+  mime: string;
+  /** 手机端文件修改时间（毫秒） */
+  mtime: number;
+  backedUpAt: number;
+  deviceId: string;
+  deviceName: string;
+}
+
+export interface PairCodeInfo {
+  code: string;
+  expiresAt: number;
+}
+
+export interface SyncPushResult {
+  at: number;
+  ok: boolean;
+  message: string;
+  trigger: 'auto' | 'manual';
+}
+
+export interface SyncWebhookStatus {
+  configured: boolean;
+  encryptionAvailable: boolean;
+}
+
+/** 手机备份面板状态（主进程 → 渲染层） */
+export interface SyncState {
+  running: boolean;
+  port: number | null;
+  error: string | null;
+  /** 局域网可访问地址列表（仅在开启局域网访问时非空） */
+  lanUrls: string[];
+  backupDir: string;
+  pairCode: PairCodeInfo | null;
+  devices: SyncDeviceInfo[];
+  recent: SyncFileInfo[];
+  fileCount: number;
+  totalBytes: number;
+  freeBytes: number | null;
+  chunkSize: number;
+  lastPush: SyncPushResult | null;
+  webhook: SyncWebhookStatus;
 }
 
 /** Token 仅在主进程内通过 safeStorage 加密存取，绝不下发到渲染层，故不放进 AppConfig */

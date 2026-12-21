@@ -80,7 +80,7 @@ function serveStatic(
 function listenWithRetry(server: http.Server, port: number, attemptsLeft: number): Promise<number> {
   return new Promise((resolve, reject) => {
     const onError = (err: NodeJS.ErrnoException) => {
-      if (err.code === 'EADDRINUSE' && attemptsLeft > 0) {
+      if (err.code === 'EADDRINUSE' && port !== 0 && attemptsLeft > 0) {
         resolve(listenWithRetry(server, port + 1, attemptsLeft - 1));
       } else {
         reject(err);
@@ -89,7 +89,8 @@ function listenWithRetry(server: http.Server, port: number, attemptsLeft: number
     server.once('error', onError);
     server.listen(port, '127.0.0.1', () => {
       server.removeListener('error', onError);
-      resolve(port);
+      const addr = server.address();
+      resolve(typeof addr === 'object' && addr ? addr.port : port);
     });
   });
 }
