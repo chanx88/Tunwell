@@ -74,6 +74,44 @@ function req(
   });
 }
 
+interface RawRes {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: Buffer;
+}
+
+/** 发请求并保留原始二进制响应（用于下载原文件 / 缩略图 / Range 测试） */
+function reqRaw(
+  port: number,
+  method: string,
+  urlPath: string,
+  opts: { token?: string; body?: Buffer | string | object; headers?: Record<string, string | number> } = {}
+): Promise<RawRes> {
+  return new Promise((resolve, reject) => {
+    const headers: Record<string, string | number> = { ...(opts.headers || {}) };
+    let payload: Buffer | null = null;
+    if (opts.body !== undefined) {
+      if (Buffer.isBuffer(opts.body)) payload = opts.body;
+      else if (typeof opts.body === 'string') payload = Buffer.from(opts.body);
+      else {
+        payload = Buffer.from(JSON.stringify(opts.body));
+        headers['Content-Type'] = 'application/json';
+      }
+      headers['Content-Length'] = payload.length;
+    }
+    if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+    const r = http.request({ host: '127.0.0.1', port, method, path: urlPath, headers, timeout: 10000 }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode || 0, headers: res.headers, body: Buffer.concat(chunks) }));
+    });
+    r.on('error', reject);
+    r.on('timeout', () => r.destroy(new Error('timeout')));
+    if (payload) r.write(payload);
+    r.end();
+  });
+}
+
 function makeBuffer(size: number, seed: number): Buffer {
   const buf = Buffer.alloc(size);
   for (let i = 0; i < size; i += 1) buf[i] = (i * 31 + seed * 17) & 0xff;
@@ -408,6 +446,133 @@ async function upload(
       svc.listFiles({}).sources.find((s: any) => s.deviceId === deviceId)?.deviceModel === 'Pixel 8 Pro',
       '来源筛选中的旧设备型号同步更新'
     );
+
+    console.log('同一台手机免配对重连与重新配对去重:');
+    const pairC = svc.newPairCode();
+    r = await req(port2, 'POST', '/api/pair', {
+      body: { code: pairC.code, deviceName: '第三台手机', deviceModel: 'OPPO Find X7', deviceUid: 'android-id-abc' },
+    });
+    check(r.status === 200 && typeof r.json.deviceToken === 'string', '带 deviceUid 的设备首次配对成功');
+    const tokenC = r.json.deviceToken;
+    const deviceIdC = r.json.deviceId;
+    const deviceCountAfterC = svc.getDevices().length;
+    const devicesRawC = fs.readFileSync(devicesFile, 'utf8');
+    check(!devicesRawC.includes('android-id-abc') && devicesRawC.includes(sha256(Buffer.from('uid:android-id-abc'))), '设备标识只保存 sha256，不存明文');
+
+    r = await req(port2, 'POST', '/api/reauth', {
+      body: { deviceUid: 'android-id-abc', deviceName: '第三台手机', deviceModel: 'OPPO Find X7' },
+    });
+    check(r.status === 200 && r.json.deviceId === deviceIdC && typeof r.json.deviceToken === 'string', '同一台手机免配对重连成功并返回原设备 ID');
+    const tokenC2 = r.json.deviceToken;
+    check(tokenC2 !== tokenC, '重连后换发新 Token');
+    r = await req(port2, 'GET', '/api/me', { token: tokenC });
+    check(r.status === 401, '重连后旧 Token 失效');
+    r = await req(port2, 'GET', '/api/me', { token: tokenC2 });
+    check(r.status === 200 && r.json.serverName === 'TestPC', '重连拿到的新 Token 可正常鉴权');
+
+    r = await req(port2, 'POST', '/api/reauth', { body: { deviceUid: 'unknown-uid' } });
+    check(r.status === 401 && r.json.code === 'REAUTH_UNKNOWN', '未配对过的设备免配对重连返回 401 REAUTH_UNKNOWN');
+    r = await req(port2, 'POST', '/api/reauth', { body: {} });
+    check(r.status === 400, '缺少设备标识返回 400');
+
+    const pairC2 = svc.newPairCode();
+    r = await req(port2, 'POST', '/api/pair', {
+      body: { code: pairC2.code, deviceName: '第三台手机', deviceModel: 'OPPO Find X7', deviceUid: 'android-id-abc' },
+    });
+    check(r.status === 200 && r.json.deviceId === deviceIdC, '同一台手机再次输入配对码时复用原设备记录');
+    check(svc.getDevices().length === deviceCountAfterC, '同一台手机重复配对不会产生重复设备');
+    check(logs.some((m) => m.includes('同一台手机重新配对')), '重复配对日志提示同一台手机');
+    const tokenC3 = r.json.deviceToken;
+    r = await req(port2, 'GET', '/api/me', { token: tokenC2 });
+    check(r.status === 401, '重复配对后之前的 Token 失效');
+
+    console.log('图片/视频类型与手机型号过滤:');
+    const videoBuf = makeBuffer(5000, 11);
+    const vid = await upload(port2, '', tokenB, 'VID_0001.mp4', videoBuf, { mime: 'video/mp4' });
+    check(vid.complete?.status === 200 && vid.complete.json.verified === true, '上传视频文件成功');
+
+    r = await req(port2, 'GET', '/api/files?type=video', { token });
+    check(
+      r.status === 200 && r.json.total === 1 && r.json.files.length === 1 && r.json.files[0].name === 'VID_0001.mp4' && r.json.files[0].mime === 'video/mp4',
+      'type=video 只返回视频文件'
+    );
+    check(r.json.sources.length === 1 && r.json.sources[0].deviceId === deviceIdB && r.json.sources[0].fileCount === 1, '视频来源统计按类型过滤');
+
+    r = await req(port2, 'GET', '/api/files?type=image', { token });
+    check(r.status === 200 && r.json.total === 8 && r.json.files.every((f: any) => !String(f.mime).startsWith('video/')), 'type=image 只返回图片文件');
+    check(
+      r.json.sources.length === 2 && r.json.sources.find((x: any) => x.deviceId === deviceIdB)?.fileCount === 2,
+      '图片来源统计按类型过滤'
+    );
+
+    r = await req(port2, 'GET', `/api/files?model=${encodeURIComponent('Xiaomi 14')}`, { token });
+    check(
+      r.status === 200 && r.json.total === 3 && r.json.files.every((f: any) => f.deviceModel === 'Xiaomi 14'),
+      '按手机型号过滤只返回该型号手机的备份（含图片与视频）'
+    );
+    r = await req(port2, 'GET', `/api/files?model=${encodeURIComponent('Xiaomi 14')}&type=image`, { token });
+    check(r.status === 200 && r.json.total === 2, '手机型号与媒体类型可组合过滤');
+    r = await req(port2, 'GET', '/api/files?model=NotExist', { token });
+    check(r.status === 200 && r.json.total === 0 && r.json.files.length === 0, '不存在的手机型号返回空列表');
+    r = await req(port2, 'GET', '/api/files?model=', { token });
+    check(r.status === 200 && r.json.total === 0, 'model 为空串时筛选未上报型号的设备');
+
+    r = await req(port2, 'GET', '/api/files?type=image&limit=2&offset=1', { token });
+    check(r.status === 200 && r.json.total === 8 && r.json.files.length === 2 && r.json.offset === 1, '媒体类型与分页可组合');
+
+    console.log('缩略图与原文件下载（画廊/恢复）:');
+    r = await req(port2, 'GET', `/api/files?deviceId=${deviceIdB}&type=image`, { token });
+    const imgB1 = r.json.files.find((f: any) => f.name === 'xiaomi1.jpg');
+    const imgB2 = r.json.files.find((f: any) => f.name === 'xiaomi2.jpg');
+    check(!!imgB1 && !!imgB2 && imgB1.hasThumb === false, '未上传缩略图时 hasThumb 为 false');
+    const contentB1 = makeBuffer(4000, 7);
+
+    const thumbBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 0xff, 0xd9]);
+    r = await req(port2, 'PUT', `/api/files/${imgB1.fileId}/thumb`, { token, body: thumbBytes, headers: { 'Content-Type': 'image/jpeg' } });
+    check(r.status === 200 && r.json.ok === true, '上传缩略图成功');
+    let raw = await reqRaw(port2, 'GET', `/api/files/${imgB1.fileId}/thumb`, { token });
+    check(raw.status === 200 && raw.body.equals(thumbBytes) && raw.headers['content-type'] === 'image/jpeg', '读取缩略图返回原字节与 image/jpeg');
+    check(raw.headers['cache-control']?.includes('max-age') === true, '缩略图响应带缓存头');
+
+    r = await req(port2, 'GET', `/api/files?deviceId=${deviceIdB}&type=image`, { token });
+    check(r.json.files.find((f: any) => f.fileId === imgB1.fileId)?.hasThumb === true, '上传后文件条目 hasThumb 为 true');
+    raw = await reqRaw(port2, 'GET', `/api/files/${imgB2.fileId}/thumb`, { token });
+    check(raw.status === 404 && JSON.parse(raw.body.toString()).code === 'THUMB_NOT_FOUND', '没有缩略图时返回 404 THUMB_NOT_FOUND');
+    raw = await reqRaw(port2, 'PUT', '/api/files/not-exist/thumb', { token, body: thumbBytes });
+    check(raw.status === 404 && JSON.parse(raw.body.toString()).code === 'FILE_NOT_FOUND', '给不存在的文件上传缩略图返回 404');
+    raw = await reqRaw(port2, 'PUT', `/api/files/${imgB2.fileId}/thumb`, { token, body: Buffer.alloc(0) });
+    check(raw.status === 400, '空缩略图被拒绝');
+    raw = await reqRaw(port2, 'PUT', `/api/files/${imgB2.fileId}/thumb`, { token, body: Buffer.alloc(2 * 1024 * 1024 + 1) });
+    check(raw.status === 413 && JSON.parse(raw.body.toString()).code === 'THUMB_TOO_LARGE', '超过 2MB 的缩略图被拒绝');
+
+    raw = await reqRaw(port2, 'GET', `/api/files/${imgB1.fileId}/content`, { token });
+    check(
+      raw.status === 200 &&
+        raw.body.equals(contentB1) &&
+        raw.headers['content-type'] === 'image/jpeg' &&
+        raw.headers['accept-ranges'] === 'bytes' &&
+        raw.headers['content-length'] === String(contentB1.length),
+      '下载原文件返回完整内容与正确响应头'
+    );
+    raw = await reqRaw(port2, 'GET', `/api/files/${imgB1.fileId}/content`, { token, headers: { Range: 'bytes=0-9' } });
+    check(
+      raw.status === 206 && raw.body.equals(contentB1.subarray(0, 10)) && raw.headers['content-range'] === `bytes 0-9/${contentB1.length}`,
+      'Range 请求返回 206 与指定字节区间'
+    );
+    raw = await reqRaw(port2, 'GET', `/api/files/${imgB1.fileId}/content`, { token, headers: { Range: 'bytes=-5' } });
+    check(raw.status === 206 && raw.body.equals(contentB1.subarray(contentB1.length - 5)), 'Range 后缀请求返回最后 5 字节');
+    raw = await reqRaw(port2, 'GET', `/api/files/${imgB1.fileId}/content`, { token, headers: { Range: 'bytes=3990-' } });
+    check(raw.status === 206 && raw.body.equals(contentB1.subarray(3990)), 'Range 开放区间请求返回剩余字节');
+    raw = await reqRaw(port2, 'HEAD', `/api/files/${imgB1.fileId}/content`, { token });
+    check(raw.status === 200 && raw.body.length === 0 && raw.headers['content-length'] === String(contentB1.length), 'HEAD 请求返回文件长度但不返回内容');
+    raw = await reqRaw(port2, 'GET', `/api/files/${vid.complete!.json.fileId}/content`, { token });
+    check(raw.status === 200 && raw.body.equals(videoBuf) && raw.headers['content-type'] === 'video/mp4', '下载视频原文件返回 video/mp4');
+    raw = await reqRaw(port2, 'GET', '/api/files/not-exist/content', { token });
+    check(raw.status === 404 && JSON.parse(raw.body.toString()).code === 'FILE_NOT_FOUND', '下载不存在的文件返回 404');
+    raw = await reqRaw(port2, 'GET', `/api/files/${imgB1.fileId}/content`);
+    check(raw.status === 401, '未授权不能下载原文件');
+    raw = await reqRaw(port2, 'GET', `/api/files/${imgB1.fileId}/thumb`);
+    check(raw.status === 401, '未授权不能读取缩略图');
 
     console.log('设备移除与配对锁定:');
     check(svc.removeDevice(deviceId) === true, 'removeDevice 移除已配对设备');

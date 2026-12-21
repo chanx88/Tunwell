@@ -133,6 +133,13 @@ class SyncApi {
         if (deviceModel != null && deviceModel!.isNotEmpty) 'X-Device-Model': deviceModel!,
       };
 
+  /// 媒体请求（视频播放 / 图片加载）需要的鉴权头
+  Map<String, String> get authHeaders => _auth;
+
+  String fileContentUrl(String fileId) => '$baseUrl/api/files/$fileId/content';
+
+  String fileThumbUrl(String fileId) => '$baseUrl/api/files/$fileId/thumb';
+
   void close() {
     _dio.close();
     _http?.close(force: true);
@@ -240,8 +247,13 @@ class SyncApi {
     }
   }
 
-  /// 用 6 位配对码换取设备 Token（一次性）；同时上报手机型号供电脑端区分设备
-  Future<PairResult> pair(String code, String deviceName, {String deviceModel = ''}) async {
+  /// 用 6 位配对码换取设备 Token（一次性）；同时上报手机型号与设备标识
+  Future<PairResult> pair(
+    String code,
+    String deviceName, {
+    String deviceModel = '',
+    String deviceUid = '',
+  }) async {
     final json = await _request(
       'POST',
       '/api/pair',
@@ -249,10 +261,178 @@ class SyncApi {
         'code': code,
         'deviceName': deviceName,
         if (deviceModel.isNotEmpty) 'deviceModel': deviceModel,
+        if (deviceUid.isNotEmpty) 'deviceUid': deviceUid,
       },
       headers: {'Content-Type': Headers.jsonContentType},
     );
     return PairResult.fromJson(json);
+  }
+
+  /// 同一台手机免配对重连：电脑端还保留该设备记录时直接换发新 Token
+  Future<PairResult> reauth({
+    required String deviceUid,
+    String deviceName = '',
+    String deviceModel = '',
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/reauth',
+      body: {
+        'deviceUid': deviceUid,
+        if (deviceName.isNotEmpty) 'deviceName': deviceName,
+        if (deviceModel.isNotEmpty) 'deviceModel': deviceModel,
+      },
+      headers: {'Content-Type': Headers.jsonContentType},
+    );
+    return PairResult.fromJson(json);
+  }
+
+  /// 查询电脑端已备份文件（支持按手机型号 / 设备 / 媒体类型过滤与分页）
+  Future<FilePage> listFiles({
+    int limit = 60,
+    int offset = 0,
+    String? deviceId,
+    String? model,
+    String? type,
+  }) async {
+    final q = <String, String>{'limit': '$limit', 'offset': '$offset'};
+    if (deviceId != null && deviceId.isNotEmpty) q['deviceId'] = deviceId;
+    if (model != null) q['model'] = model;
+    if (type != null && type.isNotEmpty) q['type'] = type;
+    final qs = q.entries
+        .map((e) => '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}')
+        .join('&');
+    final json = await _request('GET', '/api/files?$qs');
+    return FilePage.fromJson(json);
+  }
+
+  /// 上传缩略图（JPEG）；失败返回 false，不影响备份本身
+  Future<bool> uploadThumbnail(String fileId, Uint8List data) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+    try {
+      final uri = Uri.parse('$baseUrl/api/files/$fileId/thumb');
+      final req = await client.openUrl('PUT', uri).timeout(const Duration(seconds: 20));
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      req.headers.set(HttpHeaders.contentTypeHeader, 'image/jpeg');
+      req.contentLength = data.length;
+      req.add(data);
+      final resp = await req.close().timeout(const Duration(seconds: 60));
+      await resp.drain<void>();
+      return resp.statusCode == 200;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// 下载指定文件/缩略图到内存；404 返回 null
+  Future<Uint8List?> fetchFileBytes(String fileId, {String kind = 'content', int maxBytes = 48 * 1024 * 1024}) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+    try {
+      final uri = Uri.parse('$baseUrl/api/files/$fileId/$kind');
+      final req = await client.openUrl('GET', uri).timeout(const Duration(seconds: 20));
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      final resp = await req.close().timeout(const Duration(seconds: 60));
+      if (resp.statusCode == 404) {
+        await resp.drain<void>();
+        return null;
+      }
+      if (resp.statusCode == 401) {
+        await resp.drain<void>();
+        throw UnauthorizedException();
+      }
+      if (resp.statusCode != 200) {
+        final text = await resp.transform(utf8.decoder).join();
+        throw SyncException('下载失败（HTTP ${resp.statusCode}）', status: resp.statusCode, code: _jsonCode(text));
+      }
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in resp) {
+        if (builder.length + chunk.length > maxBytes) {
+          throw SyncException('文件过大，无法在内存中打开');
+        }
+        builder.add(chunk);
+      }
+      return builder.takeBytes();
+    } on SyncException {
+      rethrow;
+    } on TimeoutException {
+      throw NetworkException('下载超时，请检查网络');
+    } on SocketException catch (e) {
+      throw NetworkException('网络中断：${e.message}');
+    } on HttpException catch (e) {
+      throw NetworkException('网络错误：${e.message}');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// 下载原文件到本地文件（流式写入临时文件后原子改名）
+  Future<void> downloadFile(
+    String fileId,
+    File dest, {
+    void Function(int received, int total)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+    File? tmp;
+    IOSink? sink;
+    try {
+      final uri = Uri.parse('$baseUrl/api/files/$fileId/content');
+      final req = await client.openUrl('GET', uri).timeout(const Duration(seconds: 20));
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      final resp = await req.close().timeout(const Duration(seconds: 60));
+      if (resp.statusCode == 401) {
+        await resp.drain<void>();
+        throw UnauthorizedException();
+      }
+      if (resp.statusCode != 200 && resp.statusCode != 206) {
+        final text = await resp.transform(utf8.decoder).join();
+        throw SyncException('下载失败（HTTP ${resp.statusCode}）', status: resp.statusCode, code: _jsonCode(text));
+      }
+      final total = resp.contentLength > 0 ? resp.contentLength : 0;
+      await dest.parent.create(recursive: true);
+      tmp = File('${dest.path}.part');
+      sink = tmp.openWrite();
+      var received = 0;
+      await for (final chunk in resp) {
+        if (isCancelled?.call() == true) throw NetworkException('已取消');
+        sink.add(chunk);
+        received += chunk.length;
+        onProgress?.call(received, total);
+      }
+      await sink.flush();
+      await sink.close();
+      sink = null;
+      if (await dest.exists()) await dest.delete();
+      await tmp.rename(dest.path);
+    } on SyncException {
+      rethrow;
+    } on TimeoutException {
+      throw NetworkException('下载超时，请检查网络');
+    } on SocketException catch (e) {
+      throw NetworkException('网络中断：${e.message}');
+    } on HttpException catch (e) {
+      throw NetworkException('网络错误：${e.message}');
+    } finally {
+      try {
+        await sink?.close();
+      } catch (_) {}
+      if (tmp != null && await tmp.exists()) {
+        try {
+          await tmp.delete();
+        } catch (_) {}
+      }
+      client.close(force: true);
+    }
+  }
+
+  static String? _jsonCode(String text) {
+    try {
+      final d = jsonDecode(text);
+      if (d is Map) return d['code']?.toString();
+    } catch (_) {}
+    return null;
   }
 
   Future<ServerInfo> me() async {

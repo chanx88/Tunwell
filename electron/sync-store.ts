@@ -36,6 +36,21 @@ function uploadsDir(root: string): string {
   return path.join(metaDir(root), 'uploads');
 }
 
+function thumbsDir(root: string): string {
+  return path.join(metaDir(root), 'thumbs');
+}
+
+export type MediaKind = 'image' | 'video';
+
+/** 按 MIME 区分图片/视频；未知 MIME 时按扩展名兜底 */
+function mediaKindOf(entry: SyncFileInfo): MediaKind {
+  const mime = String(entry.mime || '').toLowerCase();
+  if (mime.startsWith('video/')) return 'video';
+  if (mime.startsWith('image/')) return 'image';
+  const ext = path.extname(entry.name || entry.relPath || '').toLowerCase();
+  return ['.mp4', '.m4v', '.mov', '.mkv', '.webm', '.3gp', '.avi'].includes(ext) ? 'video' : 'image';
+}
+
 function atomicWriteJson(file: string, data: unknown): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
@@ -102,6 +117,7 @@ class BackupStore {
   /** 创建目录并加载索引；索引损坏时降级为空索引（文件仍在磁盘上，只是去重信息丢失） */
   init(): void {
     fs.mkdirSync(uploadsDir(this.root), { recursive: true });
+    fs.mkdirSync(thumbsDir(this.root), { recursive: true });
     const idx = indexPath(this.root);
     this.files.clear();
     try {
@@ -132,10 +148,29 @@ class BackupStore {
     return [...this.files.values()].sort((a, b) => b.backedUpAt - a.backedUpAt).slice(0, Math.max(0, limit));
   }
 
-  /** 按来源设备过滤并分页列出已备份文件（按备份时间倒序） */
-  listFiles(opts: { deviceId?: string; limit?: number; offset?: number } = {}): { items: SyncFileInfo[]; total: number } {
+  /**
+   * 按条件过滤并分页列出已备份文件（按备份时间倒序）
+   * - deviceId: 来源设备 ID
+   * - model: 手机型号（空串表示未上报型号的设备）
+   * - type: image / video
+   * - resolve: 用当前设备记录补全旧条目的设备名/型号
+   */
+  listFiles(
+    opts: {
+      deviceId?: string;
+      model?: string;
+      type?: MediaKind;
+      limit?: number;
+      offset?: number;
+      resolve?: (entry: SyncFileInfo) => SyncFileInfo;
+    } = {}
+  ): { items: SyncFileInfo[]; total: number } {
+    const resolve = opts.resolve || ((f: SyncFileInfo) => f);
     const all = [...this.files.values()]
+      .map(resolve)
       .filter((f) => !opts.deviceId || f.deviceId === opts.deviceId)
+      .filter((f) => opts.model === undefined || (f.deviceModel || '') === opts.model)
+      .filter((f) => !opts.type || mediaKindOf(f) === opts.type)
       .sort((a, b) => b.backedUpAt - a.backedUpAt);
     const offset = Math.max(0, Math.floor(opts.offset ?? 0));
     const limit = Math.max(1, Math.min(500, Math.floor(opts.limit ?? 50)));
@@ -143,9 +178,14 @@ class BackupStore {
   }
 
   /** 汇总每个来源设备的文件数（包括已移除配对但文件仍在磁盘上的设备） */
-  listSources(): SyncFileSource[] {
+  listSources(
+    opts: { type?: MediaKind; resolve?: (entry: SyncFileInfo) => SyncFileInfo } = {}
+  ): SyncFileSource[] {
+    const resolve = opts.resolve || ((f: SyncFileInfo) => f);
     const map = new Map<string, SyncFileSource>();
-    for (const f of this.files.values()) {
+    for (const raw of this.files.values()) {
+      const f = resolve(raw);
+      if (opts.type && mediaKindOf(f) !== opts.type) continue;
       const key = f.deviceId || 'unknown';
       const cur = map.get(key);
       if (cur) {
@@ -164,6 +204,41 @@ class BackupStore {
       }
     }
     return [...map.values()].sort((a, b) => b.lastBackedUpAt - a.lastBackedUpAt);
+  }
+
+  /** 备份文件在磁盘上的绝对路径；relPath 非法（越出备份目录）时返回 null */
+  filePathOf(entry: SyncFileInfo): string | null {
+    if (!entry || typeof entry.relPath !== 'string' || !entry.relPath) return null;
+    const abs = path.resolve(this.root, ...entry.relPath.split('/'));
+    if (abs !== this.root && !abs.startsWith(this.root + path.sep)) return null;
+    return abs;
+  }
+
+  /** 缩略图路径（按文件 ID 存放 JPEG；文件名仅允许安全字符） */
+  thumbPathOf(id: string): string | null {
+    if (!/^[A-Za-z0-9-]+$/.test(id)) return null;
+    return path.join(thumbsDir(this.root), `${id}.jpg`);
+  }
+
+  hasThumb(id: string): boolean {
+    const p = this.thumbPathOf(id);
+    if (!p) return false;
+    try {
+      return fs.statSync(p).size > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 原子写入缩略图（先写临时文件再 rename） */
+  writeThumb(id: string, data: Buffer): boolean {
+    const p = this.thumbPathOf(id);
+    if (!p) return false;
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    const tmp = `${p}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    fs.writeFileSync(tmp, data);
+    fs.renameSync(tmp, p);
+    return true;
   }
 
   getById(id: string): SyncFileInfo | null {
@@ -248,4 +323,4 @@ class BackupStore {
   }
 }
 
-export { BackupStore, sanitizeFileName, dateFolder, sha256File, atomicWriteJson, metaDir, uploadsDir, indexPath, META_DIR };
+export { BackupStore, sanitizeFileName, dateFolder, sha256File, atomicWriteJson, metaDir, uploadsDir, thumbsDir, indexPath, mediaKindOf, META_DIR };

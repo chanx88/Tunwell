@@ -1,7 +1,7 @@
 'use strict';
 
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AppConfig, RuntimeState, UpdateState, TokenStatus, SyncState, SyncPushResult, SyncFileQueryResult } from './types';
+import type { AppConfig, RuntimeState, UpdateState, TokenStatus, SyncState, SyncPushResult } from './types';
 
 contextBridge.exposeInMainWorld('api', {
   platform: process.platform,
@@ -23,10 +23,8 @@ contextBridge.exposeInMainWorld('api', {
   // 手机备份
   newPairCode: () => ipcRenderer.invoke('sync:pair') as Promise<SyncState>,
   removeDevice: (id: string) => ipcRenderer.invoke('sync:device:remove', id) as Promise<SyncState>,
-  listBackupFiles: (opts?: { deviceId?: string; limit?: number; offset?: number }) =>
-    ipcRenderer.invoke('sync:files', opts) as Promise<SyncFileQueryResult>,
-  openBackupFile: (id: string, reveal?: boolean) =>
-    ipcRenderer.invoke('sync:file:open', id, reveal) as Promise<{ ok: boolean; error?: string }>,
+  openBackupDir: () =>
+    ipcRenderer.invoke('sync:open-dir') as Promise<{ ok: boolean; error?: string }>,
   saveWebhook: (url: string) =>
     ipcRenderer.invoke('notify:saveWebhook', url) as Promise<{ ok: boolean; encrypted: boolean; error?: string; sync: SyncState }>,
   clearWebhook: () => ipcRenderer.invoke('notify:clearWebhook') as Promise<SyncState>,

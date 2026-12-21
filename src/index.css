@@ -1195,6 +1195,12 @@ select.input {
   margin-top: 6px;
 }
 
+.sync-dir-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .sync-file-error {
   margin-top: 6px;
   font-size: 12.5px;

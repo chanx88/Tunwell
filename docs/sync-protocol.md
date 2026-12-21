@@ -17,10 +17,11 @@
 
 ## 鉴权
 
-- 除 `GET /api/health` 与 `POST /api/pair` 外，所有接口要求 `Authorization: Bearer <deviceToken>`。
-- 配对码：桌面端生成的 6 位数字，5 分钟有效、仅可使用一次；连续输错 5 次锁定 5 分钟。
+- 除 `GET /api/health`、`POST /api/pair`、`POST /api/reauth` 外，所有接口要求 `Authorization: Bearer <deviceToken>`。
+- 配对码：桌面端生成的 6 位数字，5 分钟有效、仅可使用一次；连续输错 5 次锁定 5 分钟。**只在首次配对时使用**，同一台手机之后不再需要配对码。
 - 配对成功后下发 32 字节随机 Token（base64url）；服务端只保存 `sha256(token)`（`sync-devices.json`，存放在 Electron `userData` 目录），不保存明文。
-- 移除设备后其 Token 立即失效（返回 401）。
+- 设备稳定标识 `deviceUid`（Android `Settings.Secure.ANDROID_ID`）：客户端在配对与免配对重连时上报，服务端只保存 `sha256("uid:" + deviceUid)`（设备记录的 `uidHash`），不保存明文；同一 `uidHash` 视为同一台手机（重复配对复用原设备 ID，不产生重复设备）。
+- 移除设备后其 Token 立即失效（返回 401），该设备的 `uidHash` 记录也一并删除，需要重新配对。
 
 ## 接口
 
@@ -32,9 +33,10 @@
 
 ### `POST /api/pair`（公开）
 
-请求：`{ "code": "123456", "deviceName": "我的 Android 手机", "deviceModel": "Xiaomi 14" }`
+请求：`{ "code": "123456", "deviceName": "我的 Android 手机", "deviceModel": "Xiaomi 14", "deviceUid": "<android_id>" }`
 
-- `deviceModel` 可选：手机型号（如 `Build.MANUFACTURER + Build.MODEL`），服务端清洗控制字符并截断到 60 字符后存入设备记录，用于电脑端按手机名/型号筛选已备份文件。
+- `deviceModel` 可选：手机型号（如 `Build.MANUFACTURER + Build.MODEL`），服务端清洗控制字符并截断到 60 字符后存入设备记录，用于移动端按手机型号分组浏览备份。
+- `deviceUid` 可选：设备稳定标识，服务端去空白/控制字符后截断到 128 字符并哈希为 `uidHash`。若已有相同 `uidHash` 的设备记录，则复用该设备 ID、更新名称/型号/Token（旧 Token 失效），不会新增设备。
 
 响应 200：
 
@@ -43,6 +45,20 @@
 ```
 
 错误：401 `PAIR_INVALID` / `PAIR_EXPIRED`，429 `PAIR_LOCKED`（带 `retryAfter` 秒数）。
+
+### `POST /api/reauth`（公开，免配对重连）
+
+同一台手机已经配对过、但本机 Token 丢失（如重装 App）或地址变化时使用，不再需要配对码。
+
+请求：`{ "deviceUid": "<android_id>", "deviceName": "我的 Android 手机", "deviceModel": "Xiaomi 14" }`
+
+- 缺少 `deviceUid`：`400 { "code": "BAD_REQUEST" }`。
+- 未找到对应设备（从未配对，或已在电脑端移除）：`401 { "code": "REAUTH_UNKNOWN" }`，客户端应回退到输入配对码。
+- 成功：换发新 Token（旧 Token 立即失效），更新名称/型号/最近在线时间，返回与 `/api/pair` 相同结构：
+
+```json
+{ "deviceId": "uuid", "deviceToken": "…", "serverName": "OldPC", "version": "0.0.9", "chunkSize": 8388608 }
+```
 
 ### `GET /api/me`（鉴权）
 
@@ -93,21 +109,52 @@
 
 取消会话并清理临时文件。
 
-### `GET /api/files?limit=20&offset=0&deviceId=…`（鉴权）
+### `GET /api/files?limit=20&offset=0&deviceId=…&type=image|video&model=…`（鉴权）
 
-返回已备份文件列表（按 `backedUpAt` 倒序）。查询参数：`limit` 1~100（默认 20）、`offset` 起始偏移（默认 0）、`deviceId` 只看某台手机的备份（省略为全部）。
+返回已备份文件列表（按 `backedUpAt` 倒序）。查询参数：
+
+| 参数 | 说明 |
+| --- | --- |
+| `limit` / `offset` | 分页，`limit` 1~100（默认 20） |
+| `deviceId` | 只看某台手机（省略为全部） |
+| `type` | `image` 或 `video`（按 mime / 扩展名判断，省略为全部） |
+| `model` | 手机型号精确过滤；传空串 `model=` 只匹配未上报型号的文件；省略为不过滤 |
 
 ```json
 { "files": [ { "fileId": "uuid", "name": "IMG_0001.jpg", "relPath": "2025/05/IMG_0001.jpg",
                "size": 12345, "sha256": "…", "mime": "image/jpeg", "mtime": 1700000000000,
                "deviceId": "uuid", "deviceName": "我的 Android 手机", "deviceModel": "Xiaomi 14",
-               "backedUpAt": 1700000000000 } ],
-  "total": 28, "offset": 0, "limit": 20 }
+               "backedUpAt": 1700000000000, "hasThumb": true } ],
+  "total": 28, "offset": 0, "limit": 20,
+  "sources": [ { "deviceId": "uuid", "deviceName": "我的 Android 手机", "deviceModel": "Xiaomi 14",
+                 "fileCount": 12, "imageCount": 10, "videoCount": 2 } ] }
 ```
 
 - `total` 为满足过滤条件的总数（用于分页）。
+- `sources` 为当前 `type` 条件下的全部来源设备（不受 `model` / 分页影响），供移动端按手机型号分组；`fileCount/imageCount/videoCount` 为该设备的文件数。
+- `hasThumb` 表示电脑端是否已有该文件的缩略图。
 - 旧索引条目缺少 `deviceModel` 时用当前设备记录补全，仍为空则为空串。
-- 桌面端本地 IPC `sync:files` 在此基础上额外返回 `sources`（按 `deviceId` 聚合的文件数/手机名/型号），供界面筛选按钮使用；`sync:file:open` 用于打开文件或定位到文件夹（校验路径必须在备份目录内）。
+
+### `GET|HEAD /api/files/:id/content`（鉴权）
+
+读取已备份原文件，支持 `Range` 断点续传（`bytes=start-end` / `bytes=-N` / 开放区间）。
+
+- 200：`Content-Type` 按 mime，`Content-Disposition: inline; filename*=UTF-8''…`，`Accept-Ranges: bytes`。
+- 206：带 `Content-Range: bytes start-end/size`。
+- 文件不存在：`404 FILE_NOT_FOUND`；索引有记录但磁盘文件缺失：`404 FILE_MISSING`。
+
+### `PUT /api/files/:id/thumb`（鉴权，二进制 JPEG）
+
+上传缩略图（≤ 2MB），成功 `200 { "ok": true }`；空请求体 `400`；超过 2MB `413 THUMB_TOO_LARGE`。文件不存在 `404 FILE_NOT_FOUND`。缓存在 `<备份目录>/.tunwell/thumbs/<fileId>.jpg`。
+
+### `GET|HEAD /api/files/:id/thumb`（鉴权）
+
+返回 JPEG 缩略图（`Cache-Control: private, max-age=86400`）；未上传缩略图：`404 THUMB_NOT_FOUND`。客户端收到 404 时回退到下载原图生成缩略图（视频显示占位）。
+
+### 桌面端本地 IPC（不走 HTTP）
+
+- `sync:open-dir`：在系统文件管理器中打开备份目录（`fs.mkdirSync` 后 `shell.openPath`），返回 `{ ok, error? }`。桌面端不再展示已备份文件列表，只提供「打开备份目录 / 复制路径」快速定位。
+- `sync:pairing-code` / `sync:devices` 等配对管理接口保持不变。
 
 ## 存储布局
 
@@ -117,8 +164,9 @@
   .tunwell/index.json            已备份索引（sha256 → 条目），临时文件 + rename 原子写入
   .tunwell/uploads/<sid>.part    上传中的分片临时文件
   .tunwell/uploads/<sid>.json    上传会话（断点续传），24 小时过期自动清理
+  .tunwell/thumbs/<fileId>.jpg   移动端上传的缩略图缓存（临时文件 + rename 原子写入）
 <Electron userData>/
-  sync-devices.json              已配对设备（id/name/model/tokenHash），切换备份目录无需重新配对
+  sync-devices.json              已配对设备（id/name/model/tokenHash/uidHash），切换备份目录无需重新配对
   feishu-webhook.dat             飞书机器人 Webhook（safeStorage 加密；不可用时 Base64 混淆）
 ```
 
@@ -139,6 +187,8 @@
 
 客户端探测与电脑端自检：电脑端隧道启动后会从公网侧连续探测 `GET /__tunwell/sync/api/health` 6 次，只要有一次没拿到 `tunwell-sync` 的 JSON 就在「手机备份」卡片给出告警（提示可能被其他 `cloudflared` 分流）。
 
-## 首版范围
+## 范围
 
-只做备份：不提供删除手机原片、删除电脑端文件、浏览/下载等接口；「备份后删原片」留待后续版本。
+- 备份：手机 → 电脑，8MB 分片 + 断点续传 + SHA-256 去重。
+- 浏览与恢复：移动端可浏览电脑端已备份的图片/视频缩略图、点击加载原图、从电脑恢复指定文件到手机相册（不提供删除接口，不会删除手机原片或电脑端文件）。
+- 「备份后删原片」留待后续版本。

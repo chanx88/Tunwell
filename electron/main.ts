@@ -790,31 +790,15 @@ app.whenReady().then(async () => {
     return syncSnapshot();
   });
 
-  // 已备份文件列表：可按来源设备（手机名/型号）过滤并分页
-  ipcMain.handle('sync:files', (_e, opts?: { deviceId?: string; limit?: number; offset?: number }) => {
-    if (!syncHandle) return { total: 0, items: [], sources: [] };
-    const limit = Number(opts?.limit);
-    const offset = Number(opts?.offset);
-    return syncHandle.listFiles({
-      deviceId: typeof opts?.deviceId === 'string' && opts.deviceId ? opts.deviceId : undefined,
-      limit: Number.isFinite(limit) ? limit : 50,
-      offset: Number.isFinite(offset) ? offset : 0,
-    });
-  });
-
-  // 查看已备份文件：reveal=true 时在文件管理器里定位，否则用系统默认程序打开
-  ipcMain.handle('sync:file:open', async (_e, id: string, reveal?: boolean) => {
-    const entry = syncHandle?.getFileById(String(id || ''));
-    if (!entry) return { ok: false, error: '文件不存在或索引已更新' };
+  // 打开备份目录：在系统文件管理器（访达 / 资源管理器）中快速定位到备份文件夹
+  ipcMain.handle('sync:open-dir', async () => {
     const dir = path.resolve(resolvedBackupDir(loadConfig()));
-    const abs = path.resolve(dir, ...entry.relPath.split('/'));
-    if (abs !== dir && !abs.startsWith(dir + path.sep)) return { ok: false, error: '文件路径不在备份目录内' };
-    if (!fs.existsSync(abs)) return { ok: false, error: '文件已不在磁盘上（可能被移动或删除）' };
-    if (reveal) {
-      shell.showItemInFolder(abs);
-      return { ok: true };
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch {
+      /* ignore */
     }
-    const err = await shell.openPath(abs);
+    const err = await shell.openPath(dir);
     return err ? { ok: false, error: err } : { ok: true };
   });
 

@@ -19,6 +19,7 @@ import http from 'node:http';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { BackupStore, sha256File, atomicWriteJson, metaDir, uploadsDir } from './sync-store';
+import type { MediaKind } from './sync-store';
 import type { SyncFileInfo, SyncDeviceInfo, PairCodeInfo, SyncFileSource, SyncFileQueryResult } from './types';
 
 /** 反向代理里的内部路由前缀（经隧道访问时：https://xxx.trycloudflare.com/__tunwell/sync/api/...） */
@@ -35,6 +36,8 @@ const MAX_PORT_ATTEMPTS = 20;
 
 interface SyncDeviceRecord extends SyncDeviceInfo {
   tokenHash: string;
+  /** 同一台手机的稳定标识（如 Android ID）的 sha256；旧记录缺省为空 */
+  uidHash?: string;
 }
 
 interface UploadSession {
@@ -83,8 +86,14 @@ export interface SyncServiceHandle {
   getDevices(): SyncDeviceInfo[];
   removeDevice(id: string): boolean;
   getRecent(limit?: number): SyncFileInfo[];
-  /** 按来源设备过滤并分页列出已备份文件，同时返回全部来源设备统计 */
-  listFiles(opts?: { deviceId?: string; limit?: number; offset?: number }): SyncFileQueryResult;
+  /** 按来源设备/型号/类型过滤并分页列出已备份文件，同时返回全部来源设备统计 */
+  listFiles(opts?: {
+    deviceId?: string;
+    model?: string;
+    type?: MediaKind;
+    limit?: number;
+    offset?: number;
+  }): SyncFileQueryResult;
   getFileById(id: string): SyncFileInfo | null;
   getStats(): { fileCount: number; totalBytes: number; freeBytes: number | null };
   close(): void;
@@ -173,6 +182,65 @@ function cleanDeviceModel(input: unknown): string {
   return model;
 }
 
+function cleanDeviceUid(input: unknown): string {
+  return String(input || '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f\s]/g, '')
+    .slice(0, 128);
+}
+
+/** 读取原始二进制请求体（缩略图上传用） */
+function readBodyBuffer(req: http.IncomingMessage, limit: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let done = false;
+    const fail = (err: Error) => {
+      if (done) return;
+      done = true;
+      reject(err);
+    };
+    req.on('data', (c: Buffer) => {
+      total += c.length;
+      if (total > limit) {
+        fail(Object.assign(new Error('请求体过大'), { status: 413 }));
+        req.resume();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (done) return;
+      done = true;
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', (err) => fail(Object.assign(err, { status: 400 })));
+  });
+}
+
+/** 解析单段 Range 请求头（bytes=start-end），不支持多段/非法时返回 null（按整文件响应） */
+function parseRange(header: string | undefined, size: number): { start: number; end: number } | null {
+  if (!header || size <= 0) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m) return null;
+  let start: number;
+  let end: number;
+  if (m[1] === '') {
+    // bytes=-N：最后 N 字节
+    const suffix = Number(m[2]);
+    if (!Number.isFinite(suffix) || suffix <= 0) return null;
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] === '' ? size - 1 : Math.min(size - 1, Number(m[2]));
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= size) return null;
+  return { start, end };
+}
+
+const MAX_THUMB_BYTES = 2 * 1024 * 1024;
+
 function listenWithRetry(server: http.Server, port: number, host: string, attemptsLeft: number): Promise<number> {
   return new Promise((resolve, reject) => {
     const onError = (err: NodeJS.ErrnoException) => {
@@ -217,7 +285,12 @@ async function startSyncService(opts: SyncServiceOptions): Promise<SyncServiceHa
       if (Array.isArray(raw.devices)) {
         devices = raw.devices
           .filter((d) => d && typeof d.id === 'string' && typeof d.tokenHash === 'string')
-          .map((d) => ({ ...d, name: String(d.name || 'Android 手机'), model: typeof d.model === 'string' ? d.model : '' }));
+          .map((d) => ({
+            ...d,
+            name: String(d.name || 'Android 手机'),
+            model: typeof d.model === 'string' ? d.model : '',
+            uidHash: typeof d.uidHash === 'string' ? d.uidHash : '',
+          }));
       }
     }
   } catch {
@@ -372,6 +445,19 @@ async function startSyncService(opts: SyncServiceOptions): Promise<SyncServiceHa
     };
   }
 
+  /** 来源设备统计（用当前设备记录补全旧条目的名称/型号），按媒体类型过滤 */
+  function sourcesFor(type?: MediaKind): SyncFileSource[] {
+    return store.listSources({ type, resolve: withDeviceInfo }).map((src) => {
+      const dev = src.deviceId ? devices.find((d) => d.id === src.deviceId) : undefined;
+      if (!dev) return src;
+      return {
+        ...src,
+        deviceName: src.deviceName && src.deviceName !== '未知设备' ? src.deviceName : dev.name,
+        deviceModel: src.deviceModel || dev.model || '',
+      };
+    });
+  }
+
   function publicFile(f: SyncFileInfo) {
     const full = withDeviceInfo(f);
     return {
@@ -385,6 +471,7 @@ async function startSyncService(opts: SyncServiceOptions): Promise<SyncServiceHa
       deviceId: full.deviceId,
       deviceName: full.deviceName,
       deviceModel: full.deviceModel,
+      hasThumb: store.hasThumb(full.id),
       backedUpAt: full.backedUpAt,
     };
   }
@@ -411,6 +498,7 @@ async function startSyncService(opts: SyncServiceOptions): Promise<SyncServiceHa
     const code = String(body?.code ?? '').trim();
     const deviceName = cleanDeviceName(body?.deviceName);
     const deviceModel = cleanDeviceModel(body?.deviceModel);
+    const deviceUid = cleanDeviceUid(body?.deviceUid);
     if (!pairState || pairState.expiresAt <= now) {
       pairState = null;
       sendJson(res, 401, { error: '配对码已过期或未生成，请在电脑端重新生成', code: 'PAIR_EXPIRED' });
@@ -432,8 +520,22 @@ async function startSyncService(opts: SyncServiceOptions): Promise<SyncServiceHa
     // 配对成功：一次性消费配对码，下发设备 Token（仅返回一次，服务端只存哈希）
     pairState = null;
     pairFailures = 0;
-    const deviceId = crypto.randomUUID();
     const token = crypto.randomBytes(32).toString('base64url');
+    const uidHash = deviceUid ? sha256Hex(`uid:${deviceUid}`) : '';
+    // 同一台手机再次配对（例如重新安装 App）时复用原设备记录，不产生重复设备
+    const sameDevice = uidHash ? devices.find((d) => d.uidHash && d.uidHash === uidHash) : undefined;
+    if (sameDevice) {
+      sameDevice.name = deviceName;
+      if (deviceModel) sameDevice.model = deviceModel;
+      sameDevice.lastSeenAt = now;
+      sameDevice.tokenHash = sha256Hex(token);
+      persistDevices();
+      onLog(`[sync] 同一台手机重新配对: ${deviceName}${deviceModel ? `（${deviceModel}）` : ''}`);
+      onChange();
+      sendJson(res, 200, { deviceId: sameDevice.id, deviceToken: token, serverName, version, chunkSize });
+      return;
+    }
+    const deviceId = crypto.randomUUID();
     const record: SyncDeviceRecord = {
       id: deviceId,
       name: deviceName,
@@ -441,12 +543,54 @@ async function startSyncService(opts: SyncServiceOptions): Promise<SyncServiceHa
       createdAt: now,
       lastSeenAt: now,
       tokenHash: sha256Hex(token),
+      uidHash,
     };
     devices.push(record);
     persistDevices();
     onLog(`[sync] 新设备已配对: ${deviceName}${deviceModel ? `（${deviceModel}）` : ''}`);
     onChange();
     sendJson(res, 200, { deviceId, deviceToken: token, serverName, version, chunkSize });
+  }
+
+  /**
+   * 同一台手机免配对重连：手机本地保存了稳定的设备标识（Android ID），
+   * 只要电脑端还保留着这台手机的配对记录，即使 App 重装/Token 丢失也能直接换发新 Token。
+   * 从未配对过的设备返回 401 REAUTH_UNKNOWN，仍需输入电脑端配对码。
+   */
+  async function handleReauth(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    let body: any;
+    try {
+      body = await readJsonBody(req, 16 * 1024);
+    } catch (err) {
+      sendJson(res, err.status || 400, { error: err.message, code: 'BAD_REQUEST' });
+      return;
+    }
+    const deviceUid = cleanDeviceUid(body?.deviceUid);
+    if (!deviceUid) {
+      sendJson(res, 400, { error: '缺少设备标识', code: 'BAD_REQUEST' });
+      return;
+    }
+    const uidHash = sha256Hex(`uid:${deviceUid}`);
+    const device = devices.find((d) => d.uidHash && d.uidHash === uidHash);
+    if (!device) {
+      sendJson(res, 401, {
+        error: '这台手机还没有与当前电脑配对，请在电脑端生成配对码后输入',
+        code: 'REAUTH_UNKNOWN',
+      });
+      return;
+    }
+    const now = Date.now();
+    const deviceName = cleanDeviceName(body?.deviceName || device.name);
+    const deviceModel = cleanDeviceModel(body?.deviceModel) || device.model || '';
+    const token = crypto.randomBytes(32).toString('base64url');
+    device.name = deviceName;
+    device.model = deviceModel;
+    device.lastSeenAt = now;
+    device.tokenHash = sha256Hex(token);
+    persistDevices();
+    onLog(`[sync] 已识别同一台手机，免配对重连: ${deviceName}${deviceModel ? `（${deviceModel}）` : ''}`);
+    onChange();
+    sendJson(res, 200, { deviceId: device.id, deviceToken: token, serverName, version, chunkSize });
   }
 
   async function handleInit(req: http.IncomingMessage, res: http.ServerResponse, device: SyncDeviceRecord): Promise<void> {
@@ -716,6 +860,10 @@ async function startSyncService(opts: SyncServiceOptions): Promise<SyncServiceHa
       await handlePair(req, res);
       return;
     }
+    if (method === 'POST' && p === '/api/reauth') {
+      await handleReauth(req, res);
+      return;
+    }
     if (!p.startsWith('/api/')) {
       sendJson(res, 404, { error: 'Not Found', code: 'NOT_FOUND' });
       return;
@@ -765,13 +913,122 @@ async function startSyncService(opts: SyncServiceOptions): Promise<SyncServiceHa
       const offsetRaw = Number(url.searchParams.get('offset') || 0);
       const offset = Number.isFinite(offsetRaw) ? Math.max(0, Math.floor(offsetRaw)) : 0;
       const deviceId = String(url.searchParams.get('deviceId') || '').trim();
-      const listed = store.listFiles({ deviceId: deviceId || undefined, limit, offset });
+      const typeParam = String(url.searchParams.get('type') || '').trim().toLowerCase();
+      const type: MediaKind | undefined = typeParam === 'image' || typeParam === 'video' ? typeParam : undefined;
+      const model = url.searchParams.has('model') ? String(url.searchParams.get('model') || '').trim() : undefined;
+      const listed = store.listFiles({
+        deviceId: deviceId || undefined,
+        model,
+        type,
+        limit,
+        offset,
+        resolve: withDeviceInfo,
+      });
       sendJson(res, 200, {
         files: listed.items.map(publicFile),
         total: listed.total,
         offset,
         limit,
+        sources: sourcesFor(type),
       });
+      return;
+    }
+
+    // 缩略图 / 原文件（供手机端首页画廊与恢复下载）
+    let fm = /^\/api\/files\/([A-Za-z0-9-]+)\/(content|thumb)$/.exec(p);
+    if (fm) {
+      const entry = store.getById(fm[1]);
+      if (!entry) {
+        await drain(req);
+        sendJson(res, 404, { error: '文件不存在或索引已更新', code: 'FILE_NOT_FOUND' });
+        return;
+      }
+      if (fm[2] === 'thumb') {
+        if (method === 'GET' || method === 'HEAD') {
+          const thumbPath = store.thumbPathOf(entry.id);
+          if (!thumbPath || !fs.existsSync(thumbPath)) {
+            sendJson(res, 404, { error: '该文件还没有缩略图', code: 'THUMB_NOT_FOUND' });
+            return;
+          }
+          const st = fs.statSync(thumbPath);
+          res.writeHead(200, {
+            'Content-Type': 'image/jpeg',
+            'Content-Length': st.size,
+            'Cache-Control': 'private, max-age=86400',
+            'X-Content-Type-Options': 'nosniff',
+          });
+          if (method === 'HEAD') res.end();
+          else fs.createReadStream(thumbPath).on('error', () => res.destroy()).pipe(res);
+          return;
+        }
+        if (method === 'PUT') {
+          let buf: Buffer;
+          try {
+            buf = await readBodyBuffer(req, MAX_THUMB_BYTES);
+          } catch (err) {
+            const status = (err as { status?: number }).status || 400;
+            sendJson(res, status, {
+              error: status === 413 ? '缩略图过大（上限 2MB）' : '读取缩略图失败',
+              code: status === 413 ? 'THUMB_TOO_LARGE' : 'BAD_REQUEST',
+            });
+            return;
+          }
+          if (!buf.length) {
+            sendJson(res, 400, { error: '缩略图内容为空', code: 'BAD_REQUEST' });
+            return;
+          }
+          if (!store.writeThumb(entry.id, buf)) {
+            sendJson(res, 400, { error: '文件 ID 无效', code: 'BAD_REQUEST' });
+            return;
+          }
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+        await drain(req);
+        sendJson(res, 405, { error: '不支持的请求方法', code: 'METHOD_NOT_ALLOWED' });
+        return;
+      }
+
+      // 原文件：支持 Range（视频播放拖动进度 / 断点下载）
+      if (method !== 'GET' && method !== 'HEAD') {
+        await drain(req);
+        sendJson(res, 405, { error: '不支持的请求方法', code: 'METHOD_NOT_ALLOWED' });
+        return;
+      }
+      const abs = store.filePathOf(entry);
+      if (!abs) {
+        sendJson(res, 400, { error: '文件路径无效', code: 'BAD_PATH' });
+        return;
+      }
+      let st: fs.Stats;
+      try {
+        st = fs.statSync(abs);
+      } catch {
+        sendJson(res, 404, { error: '文件已不在磁盘上（可能被移动或删除）', code: 'FILE_MISSING' });
+        return;
+      }
+      const range = parseRange(String(req.headers.range || ''), st.size);
+      const mime = entry.mime || 'application/octet-stream';
+      const baseHeaders: Record<string, string | number> = {
+        'Content-Type': mime,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'private, max-age=3600',
+        'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(entry.name || 'file')}`,
+        'X-Content-Type-Options': 'nosniff',
+      };
+      if (range) {
+        res.writeHead(206, {
+          ...baseHeaders,
+          'Content-Range': `bytes ${range.start}-${range.end}/${st.size}`,
+          'Content-Length': range.end - range.start + 1,
+        });
+        if (method === 'HEAD') res.end();
+        else fs.createReadStream(abs, { start: range.start, end: range.end }).on('error', () => res.destroy()).pipe(res);
+        return;
+      }
+      res.writeHead(200, { ...baseHeaders, 'Content-Length': st.size });
+      if (method === 'HEAD') res.end();
+      else fs.createReadStream(abs).on('error', () => res.destroy()).pipe(res);
       return;
     }
 
@@ -896,17 +1153,8 @@ async function startSyncService(opts: SyncServiceOptions): Promise<SyncServiceHa
     },
     getRecent: (limit = 20) => store.listRecent(limit),
     listFiles: (opts = {}) => {
-      const listed = store.listFiles(opts);
-      const sources = store.listSources().map((s) => {
-        const dev = s.deviceId ? devices.find((d) => d.id === s.deviceId) : undefined;
-        if (!dev) return s;
-        return {
-          ...s,
-          deviceName: s.deviceName && s.deviceName !== '未知设备' ? s.deviceName : dev.name,
-          deviceModel: s.deviceModel || dev.model || '',
-        };
-      });
-      return { total: listed.total, items: listed.items.map(withDeviceInfo), sources };
+      const listed = store.listFiles({ ...opts, resolve: withDeviceInfo });
+      return { total: listed.total, items: listed.items, sources: sourcesFor(opts.type) };
     },
     getFileById: (id: string) => store.getById(id),
     getStats: () => ({ ...store.stats(), freeBytes: freeBytes() }),

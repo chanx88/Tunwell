@@ -21,4 +21,13 @@ class NativeBridge {
       return '';
     }
   }
+
+  /// 设备稳定标识（Android ID）：首次配对后，同一台手机重装/换地址可免配对码自动重连
+  static Future<String> deviceUid() async {
+    try {
+      return (await _channel.invokeMethod<String>('deviceUid')) ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
 }

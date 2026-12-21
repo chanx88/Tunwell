@@ -1,18 +1,21 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:photo_manager/photo_manager.dart';
 
-import '../api/sync_api.dart';
 import '../models.dart';
 import '../services/backup_engine.dart';
+import '../services/backup_repository.dart';
+import '../services/device_identity.dart';
 import '../services/native_bridge.dart';
 import '../services/settings_store.dart';
-import 'connect_page.dart';
+import 'media_viewer_page.dart';
 import 'select_page.dart';
+import 'settings_page.dart';
 
+/// 首页：已备份文件画廊（默认展示图片缩略图，按手机型号筛选，点击查看原图 / 恢复）
 class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.store});
 
@@ -24,35 +27,39 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   late final BackupEngine _engine;
+  late final BackupRepository _repo;
   StreamSubscription<List<ConnectivityResult>>? _connSub;
-  ServerInfo? _serverInfo;
-  String? _serverError;
-  bool _refreshing = false;
+  final ScrollController _scroll = ScrollController();
   bool _photoPermission = true;
   String? _autoHint;
   bool _autoChecking = false;
-  bool _ignoringBattery = true;
+  bool _wasBusy = false;
+
+  // 多选恢复
+  bool _selecting = false;
+  final Set<String> _selectedIds = {};
+  bool _restoring = false;
+  int _restoreDone = 0;
+  int _restoreTotal = 0;
 
   SettingsStore get store => widget.store;
 
   @override
   void initState() {
     super.initState();
-    _engine = BackupEngine(store)..addListener(_onChanged);
-    store.addListener(_onChanged);
+    _engine = BackupEngine(store)..addListener(_onEngineChanged);
+    _repo = BackupRepository(store)..addListener(_onRepoChanged);
+    store.addListener(_onStoreChanged);
     WidgetsBinding.instance.addObserver(this);
+    _scroll.addListener(_onScroll);
     unawaited(_init());
-  }
-
-  void _onChanged() {
-    if (mounted) setState(() {});
   }
 
   Future<void> _init() async {
     await _refreshPermission();
-    unawaited(_checkBattery());
-    unawaited(_refreshDeviceModel());
-    await _refreshServer();
+    unawaited(ensureDeviceModel(store));
+    unawaited(ensureDeviceUid(store));
+    if (store.settings.paired) await _repo.refresh();
     _connSub = Connectivity().onConnectivityChanged.listen((results) {
       if (!mounted) return;
       if (_isWifi(results)) unawaited(_maybeAutoStart());
@@ -64,34 +71,58 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _connSub?.cancel();
-    _engine.removeListener(_onChanged);
+    _scroll.removeListener(_onScroll);
+    _scroll.dispose();
+    _engine.removeListener(_onEngineChanged);
     _engine.dispose();
-    store.removeListener(_onChanged);
+    _repo.removeListener(_onRepoChanged);
+    _repo.dispose();
+    store.removeListener(_onStoreChanged);
     super.dispose();
+  }
+
+  void _onEngineChanged() {
+    if (!mounted) return;
+    final busy = _engine.isBusy;
+    // 备份结束（完成或中断）后刷新画廊
+    if (_wasBusy && !busy) {
+      unawaited(_repo.refresh());
+    }
+    _wasBusy = busy;
+    setState(() {});
+  }
+
+  void _onRepoChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _onStoreChanged() {
+    if (!mounted) return;
+    if (!store.settings.paired) {
+      _repo.clearAll();
+      _exitSelection();
+    }
+    setState(() {});
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    if (_scroll.position.pixels >= _scroll.position.maxScrollExtent - 600) {
+      if (!_repo.loading && !_repo.loadingMore && _repo.hasMore) unawaited(_repo.loadMore());
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_refreshPermission());
-      unawaited(_checkBattery());
-      unawaited(_refreshServer());
+        if (store.settings.paired) unawaited(_repo.refresh());
       unawaited(_maybeAutoStart());
     }
   }
 
   bool _isWifi(List<ConnectivityResult> results) =>
       results.contains(ConnectivityResult.wifi) || results.contains(ConnectivityResult.ethernet);
-
-  /// 是否已忽略电池优化（未忽略时系统可能在后台冻结上传）
-  Future<void> _checkBattery() async {
-    try {
-      final ok = await FlutterForegroundTask.isIgnoringBatteryOptimizations;
-      if (mounted) setState(() => _ignoringBattery = ok);
-    } catch (_) {
-      /* ignore */
-    }
-  }
 
   Future<void> _refreshPermission() async {
     try {
@@ -111,59 +142,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } catch (_) {
       /* ignore */
     }
-  }
-
-  /// 获取手机型号并保存；连接电脑时随请求头一起上报（老设备无需重新配对即可补全型号）
-  Future<void> _refreshDeviceModel() async {
-    final model = await NativeBridge.deviceModel();
-    if (!mounted || model.isEmpty || model == store.settings.deviceModel) return;
-    await store.update(store.settings.copyWith(deviceModel: model));
-  }
-
-  Future<void> _refreshServer() async {
-    final s = store.settings;
-    if (!s.paired) return;
-    if (mounted) {
-      setState(() {
-        _refreshing = true;
-        _serverError = null;
-      });
-    }
-    final endpoints = <String>[
-      s.primaryUrl,
-      if (s.fallbackUrl.isNotEmpty && s.fallbackUrl != s.primaryUrl) s.fallbackUrl,
-    ];
-    String? lastError;
-    for (final base in endpoints) {
-      final api = SyncApi(base, token: s.deviceToken, deviceModel: s.deviceModel);
-      try {
-        final info = await api.me();
-        api.close();
-        if (!mounted) return;
-        setState(() {
-          _serverInfo = info;
-          _serverError = null;
-          _refreshing = false;
-        });
-        return;
-      } on UnauthorizedException catch (e) {
-        api.close();
-        lastError = e.message;
-        break;
-      } on SyncException catch (e) {
-        api.close();
-        lastError = e.message;
-      } catch (e) {
-        api.close();
-        lastError = '连接电脑失败：$e';
-      }
-    }
-    if (!mounted) return;
-    setState(() {
-      _refreshing = false;
-      _serverInfo = null;
-      _serverError = lastError ?? '连接电脑失败';
-    });
   }
 
   Future<void> _maybeAutoStart({bool force = false}) async {
@@ -188,7 +166,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
       }
       if (s.onlySelected && !s.hasSelection) {
-        if (mounted) setState(() => _autoHint = '请先在「备份范围」里勾选要备份的文件');
+        if (mounted) setState(() => _autoHint = '请先在「设置 → 备份范围」里勾选要备份的文件');
         return;
       }
       if (mounted) setState(() => _autoHint = null);
@@ -200,7 +178,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _startManual() async {
     if (!store.settings.paired) {
-      await _openConnect();
+      await _openSettings();
       return;
     }
     if (!_photoPermission) {
@@ -219,7 +197,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   void _snack(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(msg)));
   }
 
   Future<void> _openSelect() async {
@@ -229,539 +209,823 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     unawaited(_maybeAutoStart());
   }
 
-  Future<void> _openConnect() async {
-    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => ConnectPage(store: store)));
+  Future<void> _openSettings() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => SettingsPage(store: store, repo: _repo)),
+    );
     if (!mounted) return;
     await _refreshPermission();
-    await _refreshServer();
+    if (store.settings.paired) await _repo.refresh();
     unawaited(_maybeAutoStart());
   }
+
+  /* ---------------- 选择与恢复 ---------------- */
+
+  void _exitSelection() {
+    _selecting = false;
+    _selectedIds.clear();
+  }
+
+  void _toggleSelect(BackedUpFile f) {
+    setState(() {
+      if (_selectedIds.contains(f.id)) {
+        _selectedIds.remove(f.id);
+        if (_selectedIds.isEmpty) _selecting = false;
+      } else {
+        _selectedIds.add(f.id);
+      }
+    });
+  }
+
+  void _enterSelection(BackedUpFile f) {
+    setState(() {
+      _selecting = true;
+      _selectedIds
+        ..clear()
+        ..add(f.id);
+    });
+  }
+
+  void _selectAllLoaded() {
+    setState(() {
+      for (final f in _repo.files) {
+        _selectedIds.add(f.id);
+      }
+    });
+  }
+
+  Future<void> _openViewer(int index) async {
+    final list = List<BackedUpFile>.from(_repo.files);
+    if (index < 0 || index >= list.length) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => MediaViewerPage(repo: _repo, files: list, initialIndex: index)),
+    );
+  }
+
+  Future<void> _restoreSelected() async {
+    if (_restoring) return;
+    final targets = _repo.files.where((f) => _selectedIds.contains(f.id)).toList();
+    if (targets.isEmpty) return;
+    setState(() {
+      _restoring = true;
+      _restoreDone = 0;
+      _restoreTotal = targets.length;
+    });
+    final outcome = await _repo.restore(
+      targets,
+      onProgress: (done, total, name) {
+        if (mounted) setState(() => _restoreDone = done);
+      },
+    );
+    if (!mounted) return;
+    setState(() {
+      _restoring = false;
+      _selecting = false;
+      _selectedIds.clear();
+    });
+    if (outcome.ok) {
+      _snack('已恢复到手机相册：${outcome.saved} 个文件');
+    } else if (outcome.saved > 0) {
+      _snack('已恢复 ${outcome.saved} 个，失败 ${outcome.failures.length} 个：${outcome.failures.first}');
+    } else {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('恢复失败'),
+          content: Text(outcome.failures.join('\n')),
+          actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('知道了'))],
+        ),
+      );
+    }
+  }
+
+  Future<void> _switchType(String type) async {
+    if (_repo.mediaType == type) return;
+    _exitSelection();
+    setState(() {});
+    await _repo.setMediaType(type);
+  }
+
+  Future<void> _switchModel(String? model) async {
+    if (_repo.modelFilter == model) return;
+    _exitSelection();
+    setState(() {});
+    await _repo.setModelFilter(model);
+  }
+
+  /* ---------------- 界面 ---------------- */
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final s = store.settings;
-
+    final banner = _buildBanner(theme);
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Tunwell 备份'),
-        actions: [
-          IconButton(
-            tooltip: '刷新电脑端状态',
-            onPressed: _refreshing ? null : _refreshServer,
-            icon: const Icon(Icons.refresh),
+      body: SafeArea(
+        child: Column(
+          children: [
+            _selecting ? _buildSelectionHeader(theme) : _buildHeader(theme),
+            ?banner,
+            Expanded(
+              child: s.paired
+                  ? Column(
+                      children: [
+                        _buildTypeTabs(theme),
+                        _buildModelChips(theme),
+                        Expanded(child: _buildGallery(theme)),
+                      ],
+                    )
+                  : _buildNotConnected(theme),
+            ),
+            if (_selecting) _buildSelectionBar(theme),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeader(ThemeData theme) {
+    final s = store.settings;
+    final serverName = (s.serverName.isNotEmpty ? s.serverName : (_repo.serverInfo?.serverName ?? '未连接'));
+    Color dot;
+    String status;
+    if (!s.paired) {
+      dot = theme.colorScheme.outline;
+      status = '未连接电脑';
+    } else if (_repo.checking || (_repo.loading && _repo.files.isEmpty && _repo.serverInfo == null)) {
+      dot = theme.colorScheme.primary;
+      status = '检测中…';
+    } else if (_repo.online) {
+      dot = const Color(0xFF12A150);
+      status = '在线';
+    } else {
+      dot = theme.colorScheme.error;
+      status = _repo.serverError != null ? '连接异常' : '未连接';
+    }
+    final subtitle = s.paired
+        ? '$serverName · $status${_repo.serverInfo != null ? ' · 已备份 ${_repo.serverInfo!.fileCount} 个文件' : ''}'
+        : '把手机照片视频备份到家里电脑';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 10, 8, 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('我的备份', style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -0.3)),
+                const SizedBox(height: 3),
+                Row(
+                  children: [
+                    Container(width: 7, height: 7, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        subtitle,
+                        style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
           IconButton(
-            tooltip: '连接设置',
-            onPressed: _openConnect,
+            tooltip: '刷新',
+            onPressed: s.paired && !_repo.loading ? () => _repo.refresh() : null,
+            icon: _repo.loading
+                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.refresh_rounded),
+          ),
+          IconButton(
+            tooltip: '开始备份',
+            onPressed: _engine.isBusy ? null : _startManual,
+            icon: _engine.isBusy
+                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.cloud_upload_outlined),
+          ),
+          IconButton(
+            tooltip: '设置',
+            onPressed: _openSettings,
             icon: const Icon(Icons.settings_outlined),
           ),
         ],
       ),
-      body: RefreshIndicator(
-        onRefresh: _refreshServer,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-          children: [
-            _buildConnectionCard(theme, s),
-            const SizedBox(height: 12),
-            if (!_photoPermission) ...[
-              _buildPermissionCard(theme),
-              const SizedBox(height: 12),
-            ],
-            _buildStatsRow(theme, s),
-            const SizedBox(height: 12),
-            _buildBackupCard(theme, s),
-            const SizedBox(height: 12),
-            _buildAutoCard(theme, s),
-            if (_engine.failures.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              _buildFailuresCard(theme),
-            ],
-            const SizedBox(height: 16),
-            Text(
-              '首版仅备份：不会删除或修改手机里的照片和视频。备份期间通知栏会显示「Tunwell 正在备份」并保持运行，请不要从最近任务里划掉 App；如果中断，下次开始会自动从断点续传。',
-              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+    );
+  }
+
+  Widget _buildSelectionHeader(ThemeData theme) {
+    final allSelected = _repo.files.isNotEmpty && _repo.files.every((f) => _selectedIds.contains(f.id));
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(6, 6, 12, 6),
+      child: Row(
+        children: [
+          IconButton(
+            tooltip: '取消选择',
+            onPressed: _restoring ? null : () => setState(_exitSelection),
+            icon: const Icon(Icons.close_rounded),
+          ),
+          Expanded(
+            child: Text(
+              '已选 ${_selectedIds.length} 项',
+              style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
             ),
-          ],
-        ),
+          ),
+          TextButton(
+            onPressed: _restoring ? null : () => setState(() => allSelected ? _selectedIds.clear() : _selectAllLoaded()),
+            child: Text(allSelected ? '取消全选' : '全选'),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildConnectionCard(ThemeData theme, AppSettings s) {
-    final muted = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
-    final activeUrl = _engine.activeBaseUrl.isNotEmpty ? _engine.activeBaseUrl : s.primaryUrl;
-    Widget chip;
-    if (_serverError != null) {
-      chip = _StatusChip(label: '连接异常', color: theme.colorScheme.error);
-    } else if (_serverInfo != null) {
-      chip = _StatusChip(label: '在线', color: Colors.green.shade600);
-    } else {
-      chip = _StatusChip(label: _refreshing ? '检测中…' : '未检测', color: theme.colorScheme.outline);
-    }
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.computer, size: 22, color: theme.colorScheme.primary),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    s.serverName.isNotEmpty ? s.serverName : (s.paired ? '已连接电脑' : '尚未连接电脑'),
-                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                chip,
-              ],
-            ),
-            const SizedBox(height: 8),
-            if (s.paired) ...[
-              Text('服务器地址：$activeUrl', style: muted),
-              if (s.fallbackUrl.isNotEmpty) Text('备用地址：${s.fallbackUrl}', style: muted),
-              const SizedBox(height: 4),
-              if (_serverInfo != null)
-                Text(
-                  '电脑端已备份 ${_serverInfo!.fileCount} 个文件 · ${formatBytes(_serverInfo!.totalBytes)}'
-                  '${_serverInfo!.freeBytes != null ? ' · 电脑磁盘剩余 ${formatBytes(_serverInfo!.freeBytes!)}' : ''}',
-                  style: theme.textTheme.bodyMedium,
-                ),
-              if (_serverError != null) ...[
-                const SizedBox(height: 8),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.errorContainer.withValues(alpha: 0.55),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(_serverError!, style: TextStyle(color: theme.colorScheme.onErrorContainer)),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 8,
-                        children: [
-                          FilledButton.tonalIcon(
-                            onPressed: _openConnect,
-                            icon: const Icon(Icons.edit_location_alt_outlined, size: 18),
-                            label: const Text('更新服务器地址'),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: _openConnect,
-                            icon: const Icon(Icons.link, size: 18),
-                            label: const Text('重新配对'),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-              if (_refreshing) ...[
-                const SizedBox(height: 8),
-                const LinearProgressIndicator(minHeight: 2),
-              ],
-            ] else
-              Text('请先连接电脑：点击右上角设置，填入电脑端地址并输入配对码。', style: muted),
-          ],
+  Widget? _buildBanner(ThemeData theme) {
+    if (_engine.isBusy) {
+      final scanning = _engine.phase == BackupPhase.scanning;
+      final progress = _engine.totalCount > 0 ? _engine.overallProgress : null;
+      return Container(
+        margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+        padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.primaryContainer.withValues(alpha: 0.55),
+          borderRadius: BorderRadius.circular(14),
         ),
-      ),
-    );
-  }
-
-  Widget _buildPermissionCard(ThemeData theme) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
         child: Row(
           children: [
-            Icon(Icons.photo_library_outlined, color: theme.colorScheme.primary),
+            SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(value: progress, strokeWidth: 2.2),
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('需要相册访问权限', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 2),
                   Text(
-                    '用于读取照片和视频并备份到电脑，不会删除或修改原文件',
-                    style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                    scanning
+                        ? '正在扫描相册…'
+                        : '${_engine.stage.isEmpty ? '正在备份' : _engine.stage} · ${_engine.doneCount}/${_engine.totalCount}',
+                    style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                   ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            FilledButton(onPressed: _requestPermission, child: const Text('授权')),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildStatsRow(ThemeData theme, AppSettings s) {
-    return Row(
-      children: [
-        Expanded(
-          child: _StatCard(
-            icon: Icons.cloud_done_outlined,
-            value: '${s.backedUp.length}',
-            label: '已备份文件',
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: _StatCard(
-            icon: Icons.schedule,
-            value: formatTime(s.lastBackupAt),
-            label: '上次备份',
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: _StatCard(
-            icon: Icons.error_outline,
-            value: '${_engine.failedCount}',
-            label: '本次失败',
-            danger: _engine.failedCount > 0,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildBackupCard(ThemeData theme, AppSettings s) {
-    final muted = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
-    final busy = _engine.isBusy;
-    final showProgress = busy || _engine.phase == BackupPhase.done || _engine.phase == BackupPhase.error;
-    final remaining = (_engine.totalCount - _engine.doneCount).clamp(0, _engine.totalCount);
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.filter_list, size: 20, color: theme.colorScheme.primary),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('备份范围', style: theme.textTheme.titleSmall),
-                      const SizedBox(height: 2),
-                      Text(
-                        s.onlySelected
-                            ? (s.hasSelection
-                                ? '仅勾选的内容：${s.selectedAlbumIds.length} 个相册 · ${s.selectedAssetIds.length} 个文件'
-                                : '仅勾选的内容：尚未勾选')
-                            : '全部照片和视频（已备份的自动跳过）',
-                        style: muted,
-                      ),
-                    ],
-                  ),
-                ),
-                TextButton(
-                  onPressed: busy ? null : _openSelect,
-                  child: Text(s.onlySelected ? '修改' : '选择'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            if (!busy)
-              SizedBox(
-                height: 48,
-                child: FilledButton.icon(
-                  onPressed: s.paired ? _startManual : _openConnect,
-                  icon: const Icon(Icons.play_arrow_rounded),
-                  label: Text(s.paired ? '开始备份' : '先连接电脑'),
-                ),
-              )
-            else
-              SizedBox(
-                height: 48,
-                child: OutlinedButton.icon(
-                  onPressed: _engine.cancel,
-                  icon: const Icon(Icons.stop_rounded),
-                  label: Text(_engine.phase == BackupPhase.scanning ? '取消扫描' : '停止备份'),
-                ),
-              ),
-            if (showProgress) ...[
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      _engine.phase == BackupPhase.scanning
-                          ? '正在扫描相册…'
-                          : _engine.phase == BackupPhase.done
-                              ? '本次备份已结束'
-                              : _engine.phase == BackupPhase.error
-                                  ? '备份中断'
-                                  : _engine.stage.isEmpty
-                                      ? '正在备份…'
-                                      : '${_engine.stage} · ${_engine.doneCount}/${_engine.totalCount}',
-                      style: theme.textTheme.titleSmall,
-                    ),
-                  ),
-                  if (_engine.totalCount > 0)
-                    Text('${(_engine.overallProgress * 100).toStringAsFixed(0)}%', style: theme.textTheme.labelLarge),
-                ],
-              ),
-              const SizedBox(height: 8),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: LinearProgressIndicator(
-                  value: _engine.totalCount == 0 ? null : _engine.overallProgress,
-                  minHeight: 8,
-                ),
-              ),
-              if (busy && _engine.currentName.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Text(
-                  '${_engine.currentName}  ${formatBytes(_engine.currentFileSize)}',
-                  style: theme.textTheme.bodySmall,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 4),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(4),
-                  child: LinearProgressIndicator(
-                    value: _engine.stage == '上传中' ? _engine.currentFileProgress : null,
-                    minHeight: 4,
-                  ),
-                ),
-              ],
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 12,
-                runSpacing: 4,
-                children: [
-                  Text('新上传 ${_engine.uploadedCount}', style: muted),
-                  Text('电脑端已存在 ${_engine.dedupedCount}', style: muted),
-                  Text('本地已备份跳过 ${_engine.skippedLocalCount}', style: muted),
-                  Text('失败 ${_engine.failedCount}', style: muted),
-                  if (remaining > 0 && _engine.totalCount > 0) Text('剩余 $remaining', style: muted),
-                ],
-              ),
-              if (_engine.uploadedBytes > 0) ...[
-                const SizedBox(height: 6),
-                Text(
-                  '已上传 ${formatBytes(_engine.uploadedBytes)}'
-                  '${_engine.speedBps > 0 ? ' · ${formatBytes(_engine.speedBps)}/s' : ''}',
-                  style: muted,
-                ),
-              ],
-              if (_engine.notice != null) ...[
-                const SizedBox(height: 8),
-                Text(_engine.notice!, style: theme.textTheme.bodyMedium),
-              ],
-              if (_engine.fatalError != null) ...[
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.errorContainer.withValues(alpha: 0.55),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(_engine.fatalError!, style: TextStyle(color: theme.colorScheme.onErrorContainer)),
-                      const SizedBox(height: 6),
-                      FilledButton.tonalIcon(
-                        onPressed: _openConnect,
-                        icon: const Icon(Icons.edit_location_alt_outlined, size: 18),
-                        label: const Text('更新服务器地址 / 重新配对'),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildAutoCard(ThemeData theme, AppSettings s) {
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        children: [
-          SwitchListTile(
-            secondary: const Icon(Icons.autorenew),
-            title: const Text('自动备份'),
-            subtitle: const Text('打开 App 或切回前台时，满足下方条件就自动开始'),
-            value: s.autoBackup,
-            onChanged: (v) {
-              store.update(store.settings.copyWith(autoBackup: v));
-              if (v) unawaited(_maybeAutoStart());
-            },
-          ),
-          const Divider(height: 1),
-          SwitchListTile(
-            title: const Text('仅 Wi-Fi'),
-            subtitle: const Text('移动网络下不自动备份，避免消耗流量'),
-            value: s.wifiOnly,
-            onChanged: (v) => store.update(store.settings.copyWith(wifiOnly: v)),
-          ),
-          const Divider(height: 1),
-          SwitchListTile(
-            title: const Text('仅充电时'),
-            subtitle: const Text('连接充电器后才自动开始'),
-            value: s.chargingOnly,
-            onChanged: (v) => store.update(store.settings.copyWith(chargingOnly: v)),
-          ),
-          if (!_ignoringBattery) ...[
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(Icons.battery_alert_outlined),
-              title: const Text('允许后台稳定运行'),
-              subtitle: const Text('系统可能限制后台耗电，导致切到后台后上传被暂停；建议关闭对 Tunwell 的电池优化'),
-              trailing: TextButton(
-                onPressed: () async {
-                  try {
-                    await FlutterForegroundTask.requestIgnoreBatteryOptimization();
-                  } catch (_) {
-                    /* 部分系统不支持该弹窗，忽略 */
-                  }
-                },
-                child: const Text('去设置'),
-              ),
-            ),
-          ],
-          if (_autoHint != null)
-            Container(
-              width: double.infinity,
-              color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.6),
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-              child: Row(
-                children: [
-                  Icon(Icons.hourglass_bottom, size: 16, color: theme.colorScheme.onSurfaceVariant),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      _autoHint!,
+                  if (!scanning && _engine.currentName.isNotEmpty)
+                    Text(
+                      '${_engine.currentName}  ${formatBytes(_engine.currentFileSize)}',
                       style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                  ),
                 ],
               ),
             ),
+            IconButton(
+              tooltip: '停止备份',
+              onPressed: _engine.cancel,
+              icon: const Icon(Icons.stop_circle_outlined),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_engine.fatalError != null) {
+      return _BannerBox(
+        icon: Icons.error_outline_rounded,
+        color: theme.colorScheme.error,
+        text: _engine.fatalError!,
+        actionLabel: '去设置',
+        onAction: _openSettings,
+      );
+    }
+    if (_engine.notice != null) {
+      return _BannerBox(
+        icon: Icons.check_circle_outline_rounded,
+        color: theme.colorScheme.primary,
+        text: _engine.notice!,
+        actionLabel: '知道了',
+        onAction: _engine.resetNotice,
+      );
+    }
+    if (_autoHint != null) {
+      return _BannerBox(
+        icon: Icons.hourglass_bottom_rounded,
+        color: theme.colorScheme.onSurfaceVariant,
+        text: _autoHint!,
+      );
+    }
+    return null;
+  }
+
+  Widget _buildTypeTabs(ThemeData theme) {
+    final isImage = _repo.mediaType == 'image';
+    Widget tab(String label, IconData icon, bool active, VoidCallback onTap) {
+      return Expanded(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            height: 38,
+            decoration: BoxDecoration(
+              color: active ? theme.colorScheme.surface : Colors.transparent,
+              borderRadius: BorderRadius.circular(11),
+              boxShadow: active
+                  ? [BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 8, offset: const Offset(0, 2))]
+                  : null,
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 17, color: active ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                    color: active ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        children: [
+          tab('图片', Icons.photo_outlined, isImage, () => _switchType('image')),
+          tab('视频', Icons.videocam_outlined, !isImage, () => _switchType('video')),
         ],
       ),
     );
   }
 
-  Widget _buildFailuresCard(ThemeData theme) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('失败的文件（${_engine.failures.length}）', style: theme.textTheme.titleSmall),
-            const SizedBox(height: 4),
-            Text(
-              '再次点击「开始备份」会自动重试这些文件，已成功的不会重复上传。',
-              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+  Widget _buildModelChips(ThemeData theme) {
+    final models = _repo.models;
+    if (models.isEmpty) return const SizedBox.shrink();
+    final totalCount = models.fold<int>(0, (n, m) => n + m.fileCount);
+    final current = _repo.modelFilter;
+    Widget chip(String label, bool selected, VoidCallback onTap) {
+      return Padding(
+        padding: const EdgeInsets.only(right: 8),
+        child: GestureDetector(
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+            decoration: BoxDecoration(
+              color: selected ? theme.colorScheme.primary : theme.colorScheme.surface,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: selected ? theme.colorScheme.primary : theme.colorScheme.outlineVariant.withValues(alpha: 0.7),
+              ),
             ),
-            const SizedBox(height: 8),
-            for (final f in _engine.failures)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 5),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(Icons.error_outline, size: 18, color: theme.colorScheme.error),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(f.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyMedium),
-                          Text(
-                            f.error,
-                            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
-                          ),
-                        ],
-                      ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.phone_android_rounded,
+                  size: 14,
+                  color: selected ? theme.colorScheme.onPrimary : theme.colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: selected ? theme.colorScheme.onPrimary : theme.colorScheme.onSurface,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return SizedBox(
+      height: 42,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        children: [
+          chip('全部型号 $totalCount', current == null, () => _switchModel(null)),
+          for (final m in models) chip('${m.label} ${m.fileCount}', current == m.model, () => _switchModel(m.model)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGallery(ThemeData theme) {
+    if (_repo.loading && _repo.files.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_repo.files.isEmpty) {
+      final hasError = _repo.error != null;
+      final isImage = _repo.mediaType == 'image';
+      final title = hasError
+          ? '加载失败'
+          : _repo.modelFilter != null
+              ? '这个型号下还没有${isImage ? '图片' : '视频'}'
+              : isImage
+                  ? '电脑上还没有备份的照片'
+                  : '电脑上还没有备份的视频';
+      final desc = hasError
+          ? _repo.error!
+          : _repo.modelFilter != null
+              ? '换一个型号看看，或在设置里开始一次备份'
+              : '连接电脑后，点右上角云朵按钮开始备份，照片和视频会显示在这里';
+      return RefreshIndicator(
+        onRefresh: _repo.refresh,
+        child: _FillScroll(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 32),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 84,
+                  height: 84,
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.primaryContainer.withValues(alpha: 0.5),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    hasError ? Icons.cloud_off_rounded : (isImage ? Icons.photo_library_outlined : Icons.video_library_outlined),
+                    size: 38,
+                    color: theme.colorScheme.primary,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(title, style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 6),
+                Text(
+                  desc,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.45),
+                ),
+                const SizedBox(height: 18),
+                FilledButton.icon(
+                  onPressed: hasError ? () => _repo.refresh() : _startManual,
+                  icon: Icon(hasError ? Icons.refresh_rounded : Icons.cloud_upload_outlined, size: 18),
+                  label: Text(hasError ? '重试' : '立即备份'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return RefreshIndicator(
+      onRefresh: _repo.refresh,
+      child: CustomScrollView(
+        controller: _scroll,
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+            sliver: SliverGrid(
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 3,
+                mainAxisSpacing: 5,
+                crossAxisSpacing: 5,
+              ),
+              delegate: SliverChildBuilderDelegate(
+                (context, i) {
+                  final f = _repo.files[i];
+                  return _GalleryTile(
+                    repo: _repo,
+                    file: f,
+                    selecting: _selecting,
+                    selected: _selectedIds.contains(f.id),
+                    onTap: () {
+                      if (_selecting) {
+                        _toggleSelect(f);
+                      } else {
+                        unawaited(_openViewer(i));
+                      }
+                    },
+                    onLongPress: () {
+                      if (_selecting) {
+                        _toggleSelect(f);
+                      } else {
+                        _enterSelection(f);
+                      }
+                    },
+                  );
+                },
+                childCount: _repo.files.length,
+              ),
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 2, 16, 20),
+              child: Column(
+                children: [
+                  if (_repo.loadingMore)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)),
+                    )
+                  else if (_repo.hasMore)
+                    TextButton(
+                      onPressed: () => _repo.loadMore(),
+                      child: Text('加载更多（还有 ${_repo.total - _repo.files.length} 个）'),
+                    )
+                  else
+                    Text(
+                      '已显示全部 ${_repo.total} 个文件',
+                      style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                     ),
+                  if (_repo.error != null && _repo.files.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(_repo.error!, style: TextStyle(color: theme.colorScheme.error, fontSize: 12)),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSelectionBar(ThemeData theme) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        border: Border(top: BorderSide(color: theme.colorScheme.outlineVariant.withValues(alpha: 0.6))),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              _restoring
+                  ? '正在恢复到手机 $_restoreDone/$_restoreTotal…'
+                  : _selectedIds.isEmpty
+                      ? '选择要恢复到手机的文件'
+                      : '已选 ${_selectedIds.length} 个文件',
+              style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+            ),
+          ),
+          FilledButton.icon(
+            onPressed: _restoring || _selectedIds.isEmpty ? null : _restoreSelected,
+            icon: _restoring
+                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.download_done_rounded, size: 18),
+            label: Text(_restoring ? '恢复中…' : '恢复到手机'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNotConnected(ThemeData theme) {
+    return RefreshIndicator(
+      onRefresh: _openSettings,
+      child: _FillScroll(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 92,
+                height: 92,
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [Color(0xFF5B7CFA), Color(0xFF3F5FE8)],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  borderRadius: BorderRadius.circular(28),
+                  boxShadow: [
+                    BoxShadow(color: const Color(0xFF3F5FE8).withValues(alpha: 0.28), blurRadius: 22, offset: const Offset(0, 10)),
                   ],
                 ),
+                child: const Icon(Icons.cloud_done_rounded, color: Colors.white, size: 46),
               ),
-          ],
+              const SizedBox(height: 20),
+              Text('还没有连接电脑', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+              const SizedBox(height: 8),
+              Text(
+                '在设置里填入电脑端 Tunwell 的地址，首次输入一次配对码，之后打开 App 自动连接。备份好的照片和视频会按手机型号显示在这里。',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.5),
+              ),
+              const SizedBox(height: 22),
+              FilledButton.icon(
+                onPressed: _openSettings,
+                icon: const Icon(Icons.link_rounded),
+                label: const Text('去设置连接电脑'),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-class _StatusChip extends StatelessWidget {
-  const _StatusChip({required this.label, required this.color});
+/// 可下拉刷新的居中占位（内容不足一屏时也能滚动）
+class _FillScroll extends StatelessWidget {
+  const _FillScroll({required this.child});
 
-  final String label;
-  final Color color;
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(width: 7, height: 7, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
-          const SizedBox(width: 5),
-          Text(label, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600)),
-        ],
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: constraints.maxHeight),
+          child: Center(child: child),
+        ),
       ),
     );
   }
 }
 
-class _StatCard extends StatelessWidget {
-  const _StatCard({required this.icon, required this.value, required this.label, this.danger = false});
+class _BannerBox extends StatelessWidget {
+  const _BannerBox({
+    required this.icon,
+    required this.color,
+    required this.text,
+    this.actionLabel,
+    this.onAction,
+  });
 
   final IconData icon;
-  final String value;
-  final String label;
-  final bool danger;
+  final Color color;
+  final String text;
+  final String? actionLabel;
+  final VoidCallback? onAction;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final color = danger ? theme.colorScheme.error : theme.colorScheme.primary;
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 18, color: color),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: theme.textTheme.bodySmall?.copyWith(color: color, fontWeight: FontWeight.w500, height: 1.35),
+            ),
+          ),
+          if (actionLabel != null)
+            TextButton(
+              onPressed: onAction,
+              style: TextButton.styleFrom(foregroundColor: color, padding: const EdgeInsets.symmetric(horizontal: 10)),
+              child: Text(actionLabel!),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 缩略图方格：先显示缩略图（电脑端保存的缩略图 / 图片原图缓存），视频显示占位图标
+class _GalleryTile extends StatelessWidget {
+  const _GalleryTile({
+    required this.repo,
+    required this.file,
+    required this.selecting,
+    required this.selected,
+    required this.onTap,
+    required this.onLongPress,
+  });
+
+  final BackupRepository repo;
+  final BackedUpFile file;
+  final bool selecting;
+  final bool selected;
+  final VoidCallback onTap;
+  final VoidCallback onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return GestureDetector(
+      onTap: onTap,
+      onLongPress: onLongPress,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(10),
+        child: Stack(
+          fit: StackFit.expand,
           children: [
-            Icon(icon, size: 18, color: color),
-            const SizedBox(height: 6),
-            Text(value, style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700), maxLines: 1, overflow: TextOverflow.ellipsis),
-            const SizedBox(height: 2),
-            Text(label, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+            Container(color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.6)),
+            FutureBuilder<File?>(
+              future: repo.loadThumb(file),
+              builder: (context, snap) {
+                final f = snap.data;
+                if (f != null) {
+                  return Image.file(
+                    f,
+                    fit: BoxFit.cover,
+                    cacheWidth: 480,
+                    gaplessPlayback: true,
+                    filterQuality: FilterQuality.low,
+                    errorBuilder: (_, _, _) => _placeholder(theme),
+                  );
+                }
+                if (snap.connectionState == ConnectionState.done) return _placeholder(theme);
+                return Center(
+                  child: SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.8,
+                      color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.45),
+                    ),
+                  ),
+                );
+              },
+            ),
+            if (file.isVideo)
+              Positioned(
+                left: 6,
+                bottom: 6,
+                child: Container(
+                  padding: const EdgeInsets.all(5),
+                  decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.55), shape: BoxShape.circle),
+                  child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 16),
+                ),
+              ),
+            if (file.isVideo && !file.hasThumb)
+              Positioned(
+                right: 6,
+                bottom: 6,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.55), borderRadius: BorderRadius.circular(6)),
+                  child: const Text('视频', style: TextStyle(color: Colors.white, fontSize: 10)),
+                ),
+              ),
+            if (selected)
+              Container(color: theme.colorScheme.primary.withValues(alpha: 0.22)),
+            if (selecting)
+              Positioned(
+                top: 6,
+                right: 6,
+                child: Container(
+                  width: 24,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: selected ? theme.colorScheme.primary : Colors.black.withValues(alpha: 0.28),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white, width: 1.6),
+                  ),
+                  child: selected ? const Icon(Icons.check_rounded, color: Colors.white, size: 16) : null,
+                ),
+              ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _placeholder(ThemeData theme) {
+    return Container(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [
+            theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.85),
+            theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+          ],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+      ),
+      child: Icon(
+        file.isVideo ? Icons.videocam_outlined : Icons.image_outlined,
+        color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
+        size: 28,
       ),
     );
   }

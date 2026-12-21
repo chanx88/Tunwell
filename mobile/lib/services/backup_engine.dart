@@ -149,7 +149,7 @@ class BackupEngine extends ChangeNotifier {
     if (isBusy) return;
     final settings = store.settings;
     if (!settings.paired) {
-      _fatalError = '尚未连接电脑，请先在「连接设置」中配对';
+      _fatalError = '尚未连接电脑，请先在「设置」中连接电脑';
       _phase = BackupPhase.error;
       notifyListeners();
       return;
@@ -415,6 +415,9 @@ class BackupEngine extends ChangeNotifier {
             mime: mime,
           ));
       if (init.existed) {
+        if (init.fileId != null && init.fileId!.isNotEmpty) {
+          await _uploadThumb(api, asset, init.fileId!);
+        }
         await _markDone(asset, deduped: true);
         return;
       }
@@ -433,6 +436,9 @@ class BackupEngine extends ChangeNotifier {
         try {
           final done = await _retry(() => api.complete(sid, sha));
           if (!done.verified) throw SyncException('电脑端校验未通过');
+          if (done.fileId != null && done.fileId!.isNotEmpty) {
+            await _uploadThumb(api, asset, done.fileId!);
+          }
           await _markDone(asset, deduped: done.existed);
           return;
         } on IncompleteException catch (e) {
@@ -446,6 +452,17 @@ class BackupEngine extends ChangeNotifier {
       }
     } finally {
       api.close();
+    }
+  }
+
+  /// 上传缩略图（首页画廊用）：失败不影响备份结果
+  Future<void> _uploadThumb(SyncApi api, AssetEntity asset, String fileId) async {
+    try {
+      final bytes = await asset.thumbnailDataWithSize(const ThumbnailSize(480, 480), quality: 72);
+      if (bytes == null || bytes.isEmpty || bytes.length > 2 * 1024 * 1024) return;
+      await api.uploadThumbnail(fileId, bytes);
+    } catch (_) {
+      /* 缩略图上传失败忽略，画廊会回退到原图或占位图 */
     }
   }
 
