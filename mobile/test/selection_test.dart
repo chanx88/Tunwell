@@ -3,9 +3,11 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tunwell_mobile/api/sync_api.dart';
 import 'package:tunwell_mobile/models.dart';
+import 'package:tunwell_mobile/services/backup_repository.dart';
 import 'package:tunwell_mobile/services/settings_store.dart';
 
 void main() {
@@ -66,6 +68,30 @@ void main() {
       expect(looksLikeImageBytes([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70]), isTrue); // HEIC/AVIF
       expect(looksLikeImageBytes(utf8.encode('<html>')), isFalse);
       expect(looksLikeImageBytes(utf8.encode('{"ok":true}')), isFalse);
+    });
+  });
+
+  group('旧备份无缩略图时本地生成', () {
+    test('大图缩放为最长边 480 的 JPEG 缩略图', () {
+      final source = img.Image(width: 800, height: 400);
+      img.fill(source, color: img.ColorRgb8(120, 160, 220));
+      final png = Uint8List.fromList(img.encodePng(source));
+      final thumb = encodeThumbJpeg(png);
+      expect(thumb, isNotNull);
+      expect(looksLikeImageBytes(thumb!), isTrue);
+      final decoded = img.decodeImage(thumb)!;
+      expect(decoded.width, 480);
+      expect(decoded.height, 240);
+    });
+
+    test('竖图按高度缩放，无法解码时返回 null', () {
+      final source = img.Image(width: 300, height: 600);
+      final png = Uint8List.fromList(img.encodePng(source));
+      final thumb = encodeThumbJpeg(png)!;
+      final decoded = img.decodeImage(thumb)!;
+      expect(decoded.width, 240);
+      expect(decoded.height, 480);
+      expect(encodeThumbJpeg(Uint8List.fromList([1, 2, 3])), isNull);
     });
   });
 

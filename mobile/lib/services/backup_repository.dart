@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
+import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 import 'package:photo_manager/photo_manager.dart';
 
@@ -190,8 +192,9 @@ class BackupRepository extends ChangeNotifier {
     }
   }
 
-  /// 刷新当前筛选条件下的第一页文件与电脑端状态
+  /// 刷新当前筛选条件下的第一页文件与电脑端状态（清空缩略图失败冷却，重新尝试加载）
   Future<void> refresh() async {
+    _thumbRetryAt.clear();
     if (!store.settings.paired) {
       _files = [];
       _total = 0;
@@ -286,6 +289,8 @@ class BackupRepository extends ChangeNotifier {
   }
 
   void clearAll() {
+    _thumbFutures.clear();
+    _thumbRetryAt.clear();
     _files = [];
     _total = 0;
     _sources = [];
@@ -300,6 +305,7 @@ class BackupRepository extends ChangeNotifier {
   /* ---------------- 缩略图 / 原图缓存 ---------------- */
 
   final Map<String, Future<File?>> _thumbFutures = {};
+  final Map<String, DateTime> _thumbRetryAt = {};
   int _activeThumbLoads = 0;
   final List<Completer<void>> _thumbWaiters = [];
   Directory? _tempDir;
@@ -329,14 +335,25 @@ class BackupRepository extends ChangeNotifier {
     }
   }
 
-  /// 获取缩略图本地文件；视频没有缩略图时返回 null（界面显示占位图）
+  /// 获取缩略图本地文件；视频没有缩略图时返回 null（界面显示占位图）。
+  /// 加载失败不会永久缓存：稍后自动重试，手动刷新时立即重试。
   Future<File?> loadThumb(BackedUpFile f) {
     final existing = _thumbFutures[f.id];
     if (existing != null) return existing;
-    final fut = () async {
+    final retryAt = _thumbRetryAt[f.id];
+    if (retryAt != null && DateTime.now().isBefore(retryAt)) return Future.value(null);
+    late final Future<File?> fut;
+    fut = () async {
       try {
-        return await _loadThumb(f);
+        final file = await _loadThumb(f);
+        if (file == null) {
+          _thumbRetryAt[f.id] = DateTime.now().add(const Duration(seconds: 4));
+          if (identical(_thumbFutures[f.id], fut)) _thumbFutures.remove(f.id);
+        }
+        return file;
       } catch (_) {
+        _thumbRetryAt[f.id] = DateTime.now().add(const Duration(seconds: 4));
+        if (identical(_thumbFutures[f.id], fut)) _thumbFutures.remove(f.id);
         return null;
       }
     }();
@@ -371,13 +388,25 @@ class BackupRepository extends ChangeNotifier {
       } catch (_) {
         /* 回退原图 */
       }
-      // 2) 旧备份没有缩略图：图片直接下载原图缓存（显示时再降采样）；视频显示占位图
+      // 2) 旧备份没有缩略图：图片下载原图 → 本地生成小缩略图缓存并传回电脑端，下次即可秒开
       if (f.isVideo) return null;
       try {
-        await _run((api, base) => api.downloadFile(f.id, cache));
-        if (await _isValidCachedImage(cache)) return cache;
-        if (await cache.exists()) await cache.delete();
-        return null;
+        final original = await ensureOriginal(f);
+        final thumbBytes = await _buildThumbJpeg(original);
+        if (thumbBytes != null && thumbBytes.isNotEmpty) {
+          final tmp = File('${cache.path}.part');
+          await tmp.writeAsBytes(thumbBytes, flush: true);
+          if (await cache.exists()) await cache.delete();
+          await tmp.rename(cache.path);
+          try {
+            await _run((api, base) => api.uploadThumbnail(f.id, thumbBytes));
+          } catch (_) {
+            /* 回传失败不影响本地显示 */
+          }
+          return cache;
+        }
+        // 无法生成缩略图（如 HEIC）：直接用原图文件显示（显示时降采样）
+        return original;
       } catch (_) {
         return null;
       }
@@ -474,8 +503,32 @@ class BackupRepository extends ChangeNotifier {
     return RestoreOutcome(saved: saved, failures: failures);
   }
 
+  /// 在后台 isolate 把原图缩放并编码成 JPEG 缩略图（最长边 480，质量 72）
+  Future<Uint8List?> _buildThumbJpeg(File file) async {
+    try {
+      final bytes = await file.readAsBytes();
+      return await Isolate.run(() => encodeThumbJpeg(bytes));
+    } catch (_) {
+      return null;
+    }
+  }
+
   String _describe(Object e) {
     if (e is SyncException) return e.message;
     return e.toString();
+  }
+}
+
+/// 把图片字节缩放并编码为 JPEG 缩略图；无法解码时返回 null
+Uint8List? encodeThumbJpeg(Uint8List bytes, {int maxSide = 480, int quality = 72}) {
+  try {
+    final decoded = img.decodeImage(bytes);
+    if (decoded == null) return null;
+    final resized = decoded.width >= decoded.height
+        ? img.copyResize(decoded, width: maxSide, interpolation: img.Interpolation.average)
+        : img.copyResize(decoded, height: maxSide, interpolation: img.Interpolation.average);
+    return Uint8List.fromList(img.encodeJpg(resized, quality: quality));
+  } catch (_) {
+    return null;
   }
 }

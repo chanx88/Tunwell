@@ -43,6 +43,7 @@ dependencies:
   path: ^1.9.1
   path_provider: ^2.1.7
   connectivity_plus: ^7.3.2
+  image: ^4.3.0
   video_player: ^2.14.0
 
 dev_dependencies:
