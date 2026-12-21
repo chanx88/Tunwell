@@ -1,6 +1,7 @@
 'use strict';
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, ChildProcess } from 'node:child_process';
 import {
@@ -22,7 +23,18 @@ import { startProxy } from './proxy';
 import { startTunnel, killAllTunnels, resourceRoot } from './tunnel';
 import { initUpdater, checkForUpdates, installUpdate, pauseUpdate, resumeUpdate, cancelUpdate } from './updater';
 import { saveToken, loadToken, clearToken, tokenStatus } from './credentials';
-import type { AppConfig, RuntimeState, UpdateState, TokenStatus } from './types';
+import { startSyncService, INTERNAL_SYNC_PATH } from './sync-service';
+import type { SyncServiceHandle } from './sync-service';
+import {
+  validateFeishuWebhook,
+  saveFeishuWebhook,
+  loadFeishuWebhook,
+  clearFeishuWebhook,
+  feishuStatus,
+  buildTunnelMessage,
+  sendFeishuText,
+} from './notify';
+import type { AppConfig, RuntimeState, UpdateState, TokenStatus, SyncState, SyncPushResult, SyncFileInfo } from './types';
 import type { BrowserWindowConstructorOptions } from 'electron';
 
 type CodedError = Error & { code?: string; cancelled?: boolean };
@@ -39,6 +51,10 @@ let caffeinateProc: ChildProcess | null = null;
 let powerBlockerId: number | null = null;
 let isQuitting = false;
 let retryWait: { cancel: () => void } | null = null; // 限流自动重试的等待句柄
+let syncHandle: SyncServiceHandle | null = null;
+let syncKey = '';
+let syncError: string | null = null;
+let lastPush: SyncPushResult | null = null;
 let currentUpdate: UpdateState = {
   status: 'idle',
   version: null,
@@ -95,6 +111,137 @@ function snapshot(): RuntimeState {
     error: runtime.error,
     logs: runtime.logs,
   };
+}
+
+/* ---------------- 手机备份服务 ---------------- */
+
+function defaultBackupDir() {
+  return path.join(app.getPath('home'), 'TunwellBackup');
+}
+
+function resolvedBackupDir(cfg: AppConfig) {
+  return cfg.backupDir ? path.resolve(cfg.backupDir) : defaultBackupDir();
+}
+
+/** 枚举本机非回环 IPv4 地址，拼成手机可直连的局域网地址 */
+function lanUrls(port: number): string[] {
+  const out: string[] = [];
+  try {
+    for (const list of Object.values(os.networkInterfaces())) {
+      for (const info of list || []) {
+        if (info.family === 'IPv4' && !info.internal && info.address) out.push(`http://${info.address}:${port}`);
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return out;
+}
+
+function syncSnapshot(): SyncState {
+  const cfg = loadConfig();
+  const stats = syncHandle?.getStats();
+  return {
+    running: !!syncHandle,
+    port: syncHandle?.port ?? null,
+    error: syncError,
+    lanUrls: syncHandle && cfg.syncLan ? lanUrls(syncHandle.port) : [],
+    backupDir: resolvedBackupDir(cfg),
+    pairCode: syncHandle?.getPairCode() ?? null,
+    devices: syncHandle?.getDevices() ?? [],
+    recent: syncHandle?.getRecent(20) ?? [],
+    fileCount: stats?.fileCount ?? 0,
+    totalBytes: stats?.totalBytes ?? 0,
+    freeBytes: stats?.freeBytes ?? null,
+    chunkSize: 8 * 1024 * 1024,
+    lastPush,
+    webhook: feishuStatus(),
+  };
+}
+
+function broadcastSync() {
+  if (win && !win.isDestroyed()) win.webContents.send('sync', syncSnapshot());
+}
+
+function stopSync() {
+  if (syncHandle) {
+    try {
+      syncHandle.close();
+    } catch {
+      /* ignore */
+    }
+    syncHandle = null;
+  }
+  syncKey = '';
+}
+
+/** 按当前配置启动 / 重启手机备份服务；配置未变化时复用现有实例 */
+async function ensureSync(cfg: AppConfig): Promise<SyncServiceHandle | null> {
+  if (!cfg.syncEnabled) {
+    stopSync();
+    syncError = null;
+    return null;
+  }
+  const dir = resolvedBackupDir(cfg);
+  const host = cfg.syncLan ? '0.0.0.0' : '127.0.0.1';
+  const key = `${cfg.syncPort}|${host}|${dir}`;
+  if (syncHandle && syncKey === key) return syncHandle;
+
+  stopSync();
+  try {
+    const handle = await startSyncService({
+      port: cfg.syncPort,
+      host,
+      backupDir: dir,
+      dataDir: app.getPath('userData'),
+      serverName: os.hostname(),
+      version: app.getVersion(),
+      onLog: pushLog,
+      onChange: () => broadcastSync(),
+      onFileUploaded: (entry: SyncFileInfo) => {
+        pushLog(`[sync] 手机备份完成: ${entry.relPath}（${(entry.size / 1024 / 1024).toFixed(2)} MB，来自 ${entry.deviceName}）`);
+        broadcastSync();
+      },
+    });
+    syncHandle = handle;
+    syncKey = key;
+    syncError = null;
+    if (cfg.syncLan) {
+      const urls = lanUrls(handle.port);
+      pushLog(`[sync] 局域网访问地址: ${urls.length ? urls.join(', ') : '未检测到局域网网卡'}`);
+    }
+    broadcastSync();
+    return handle;
+  } catch (err) {
+    syncHandle = null;
+    syncKey = '';
+    syncError = err.message;
+    pushLog(`[sync] 手机备份服务启动失败: ${err.message}`);
+    broadcastSync();
+    return null;
+  }
+}
+
+/** 把当前公网地址（及局域网地址）推送到飞书机器人 */
+async function pushAddress(trigger: SyncPushResult['trigger']): Promise<SyncPushResult> {
+  const finish = (ok: boolean, message: string): SyncPushResult => {
+    lastPush = { at: Date.now(), ok, message, trigger };
+    pushLog(`[notify] ${message}`);
+    broadcastSync();
+    return lastPush;
+  };
+  const webhook = loadFeishuWebhook();
+  if (!webhook) return finish(false, '飞书推送失败：尚未配置机器人 Webhook');
+  if (!runtime.publicUrl) return finish(false, '飞书推送失败：隧道未运行，暂无公网地址');
+  const cfg = loadConfig();
+  const text = buildTunnelMessage({
+    publicUrl: runtime.publicUrl,
+    lanUrls: syncHandle && cfg.syncLan ? lanUrls(syncHandle.port) : [],
+    mode: cfg.tunnelMode,
+    serverName: os.hostname(),
+  });
+  const res = await sendFeishuText(webhook, text);
+  return finish(res.ok, res.ok ? '已把最新地址推送到飞书' : `飞书推送失败：${res.error || '未知错误'}`);
 }
 
 function validateConfig(cfg: AppConfig | null | undefined): string | null {
@@ -387,9 +534,24 @@ async function startFlow(rawConfig: AppConfig): Promise<RuntimeState> {
   pushLog(`[tunnel] 隧道模式：${cfg.tunnelMode === 'named' ? `固定域名（${cfg.hostname}）` : '临时域名（Quick Tunnel）'}`);
 
   try {
+    // 手机备份服务独立于隧道运行（局域网可用），并在代理里挂一条内部路由供隧道转发
+    const sync = await ensureSync(cfg);
+    const routes = sync
+      ? [
+          {
+            path: INTERNAL_SYNC_PATH,
+            target: `http://127.0.0.1:${sync.port}`,
+            dir: '',
+            type: 'proxy' as const,
+            stripPrefix: true,
+            enabled: true,
+          },
+          ...cfg.routes,
+        ]
+      : cfg.routes;
     proxyHandle = await startProxy({
       port: cfg.proxyPort,
-      routes: cfg.routes,
+      routes,
       onLog: pushLog,
     });
     setRuntime({ proxyPort: proxyHandle.port });
@@ -456,6 +618,10 @@ async function startFlow(rawConfig: AppConfig): Promise<RuntimeState> {
     startSleepGuard();
     pushLog(`[tunnel] 公网地址: ${tunnel.url}`);
     notify('Tunwell 已启动', tunnel.url);
+    // 隧道启动成功后自动把新地址推送到飞书（失败只记日志，不影响隧道）
+    if (cfg.pushOnTunnelStart && feishuStatus().configured) {
+      void pushAddress('auto');
+    }
   } catch (err) {
     if (err && (err as CodedError).cancelled) return snapshot();
     pushLog(`[error] ${err.message}`);
@@ -522,16 +688,17 @@ function createWindow() {
   });
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   ipcMain.handle('state:get', () => ({
     config: loadConfig(),
     runtime: snapshot(),
     update: currentUpdate,
     version: app.getVersion(),
     token: tokenStatus(),
+    sync: syncSnapshot(),
   }));
 
-  ipcMain.handle('config:save', (_e, cfg) => {
+  ipcMain.handle('config:save', async (_e, cfg) => {
     const before = loadConfig();
     const clean = saveConfig(cfg);
     if (before.autoStart !== clean.autoStart) applyAutoStart(clean.autoStart);
@@ -539,6 +706,19 @@ app.whenReady().then(() => {
       if (!clean.preventSleep) stopSleepGuard();
       else if (runtime.status === 'running') startSleepGuard();
     }
+    const syncChanged =
+      before.syncEnabled !== clean.syncEnabled ||
+      before.syncPort !== clean.syncPort ||
+      before.syncLan !== clean.syncLan ||
+      resolvedBackupDir(before) !== resolvedBackupDir(clean);
+    if (syncChanged) {
+      await ensureSync(clean);
+      // 局域网开关或端口变化后，代理里的内部转发目标也要跟着更新
+      if (runtime.status === 'running') {
+        pushLog('[sync] 手机备份配置已变更，请重新启动隧道以更新公网转发');
+      }
+    }
+    broadcastSync();
     return clean;
   });
 
@@ -553,14 +733,58 @@ app.whenReady().then(() => {
 
   ipcMain.handle('shell:open', (_e, url) => shell.openExternal(String(url)));
 
-  // 选择静态目录：返回绝对路径，取消返回 null
-  ipcMain.handle('dialog:openDirectory', async () => {
+  // 选择目录：返回绝对路径，取消返回 null（title 可选，区分静态目录 / 备份目录）
+  ipcMain.handle('dialog:openDirectory', async (_e, title?: string) => {
     if (!win || win.isDestroyed()) return null;
     const result = await dialog.showOpenDialog(win, {
-      title: '选择要对外托管的文件夹',
-      properties: ['openDirectory'],
+      title: typeof title === 'string' && title ? title : '选择要对外托管的文件夹',
+      properties: ['openDirectory', 'createDirectory'],
     });
     return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
+  });
+
+  /* ---------------- 手机备份 IPC ---------------- */
+
+  // 生成一次性配对码（6 位，5 分钟有效）；服务未启动时返回当前状态（error 字段说明原因）
+  ipcMain.handle('sync:pair', () => {
+    if (!syncHandle) {
+      syncError = syncError || '手机备份服务未启动，请先在设置中启用';
+      return syncSnapshot();
+    }
+    const info = syncHandle.newPairCode();
+    if (info.code) pushLog('[sync] 已生成配对码（5 分钟内有效，仅可使用一次）');
+    else pushLog('[sync] 配对功能已锁定，请稍后再试');
+    broadcastSync();
+    return syncSnapshot();
+  });
+
+  ipcMain.handle('sync:device:remove', (_e, id: string) => {
+    syncHandle?.removeDevice(String(id || ''));
+    broadcastSync();
+    return syncSnapshot();
+  });
+
+  ipcMain.handle('notify:saveWebhook', (_e, url: string) => {
+    const invalid = validateFeishuWebhook(url);
+    if (invalid) return { ok: false, encrypted: false, error: invalid, sync: syncSnapshot() };
+    const res = saveFeishuWebhook(url);
+    if (res.ok) {
+      pushLog(`[notify] 飞书 Webhook 已保存（${res.encrypted ? '系统加密存储' : 'Base64 混淆存储，系统不支持加密'}）`);
+    }
+    broadcastSync();
+    return { ...res, sync: syncSnapshot() };
+  });
+
+  ipcMain.handle('notify:clearWebhook', () => {
+    clearFeishuWebhook();
+    pushLog('[notify] 飞书 Webhook 已清除');
+    broadcastSync();
+    return syncSnapshot();
+  });
+
+  ipcMain.handle('notify:push', async () => {
+    const result = await pushAddress('manual');
+    return { result, sync: syncSnapshot() };
   });
 
   // Token 只接收「写入」与「状态查询」，绝不提供读取明文给渲染层的接口
@@ -585,13 +809,16 @@ app.whenReady().then(() => {
   ipcMain.handle('update:resume', () => resumeUpdate());
   ipcMain.handle('update:cancel', () => cancelUpdate());
 
-  createWindow();
-  createTray();
-  initUpdater({ onState: setUpdate, onLog: pushLog });
-
   // 启动时同步一次登录项状态（幂等）
   const cfg = loadConfig();
   if (cfg.autoStart) applyAutoStart(true);
+
+  // 手机备份服务随应用启动（局域网可直连，不依赖隧道是否运行）
+  await ensureSync(cfg);
+
+  createWindow();
+  createTray();
+  initUpdater({ onState: setUpdate, onLog: pushLog });
 
   app.on('activate', showWindow);
 });
@@ -604,18 +831,24 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   isQuitting = true;
   cleanup();
+  stopSync();
 });
 
 app.on('will-quit', () => {
   cleanup();
+  stopSync();
 });
 
 // 兜底：被 kill / Ctrl+C 时也要回收子进程，避免残留 cloudflared / caffeinate
-process.on('exit', cleanup);
+process.on('exit', () => {
+  cleanup();
+  stopSync();
+});
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   process.on(sig, () => {
     isQuitting = true;
     cleanup();
+    stopSync();
     app.quit();
   });
 }

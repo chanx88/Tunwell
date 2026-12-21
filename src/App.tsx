@@ -1,18 +1,31 @@
 import { useEffect, useRef, useState } from 'react';
 import { ACCENT_COLORS } from '../electron/types';
-import type { AppConfig, RuntimeState, Route, Protocol, UpdateState, TokenStatus } from '../electron/types';
+import type { AppConfig, RuntimeState, Route, Protocol, UpdateState, TokenStatus, SyncState } from '../electron/types';
 
 const EMPTY_RUNTIME: RuntimeState = { status: 'stopped', publicUrl: null, proxyPort: null, error: null, logs: [] };
 const EMPTY_UPDATE: UpdateState = {
   status: 'idle', version: null, notes: null, progress: 0, error: null, downloadUrl: null,
   downloadSize: 0, downloadedBytes: 0,
 };
+const EMPTY_SYNC: SyncState = {
+  running: false, port: null, error: null, lanUrls: [], backupDir: '', pairCode: null, devices: [], recent: [],
+  fileCount: 0, totalBytes: 0, freeBytes: null, chunkSize: 8 * 1024 * 1024, lastPush: null,
+  webhook: { configured: false, encryptionAvailable: false },
+};
 
 function formatBytes(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return '0 B';
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+function formatTime(ts: number): string {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 const EMPTY_TOKEN: TokenStatus = { configured: false, encryptionAvailable: false };
 
@@ -41,6 +54,11 @@ export default function App() {
   const [tokenSaved, setTokenSaved] = useState(false);
   const [version, setVersion] = useState('');
   const [copied, setCopied] = useState(false);
+  const [copiedAddr, setCopiedAddr] = useState('');
+  const [sync, setSync] = useState<SyncState>(EMPTY_SYNC);
+  const [webhookInput, setWebhookInput] = useState('');
+  const [webhookSaved, setWebhookSaved] = useState(false);
+  const [, setTick] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
   const [logsCopied, setLogsCopied] = useState(false);
@@ -49,25 +67,35 @@ export default function App() {
 
   useEffect(() => {
     let alive = true;
-    window.api.getState().then(({ config: cfg, runtime: rt, update: u, version: v, token }) => {
+    window.api.getState().then(({ config: cfg, runtime: rt, update: u, version: v, token, sync: sy }) => {
       if (!alive) return;
       setConfig(cfg);
       setRuntime((prev) => ({ ...prev!, ...rt }));
       if (u) setUpdate(u);
       if (v) setVersion(v);
       if (token) setTokenStatus(token);
+      if (sy) setSync(sy);
       skipSave.current = true;
     });
     const offState = window.api.onState((s) => setRuntime((prev) => ({ ...prev!, ...s })));
     const offLog = window.api.onLog((logs) => setRuntime((prev) => ({ ...prev!, logs })));
     const offUpdate = window.api.onUpdate(setUpdate);
+    const offSync = window.api.onSync(setSync);
     return () => {
       alive = false;
       offState();
       offLog();
       offUpdate();
+      offSync();
     };
   }, []);
+
+  // 配对码倒计时：仅在存在有效配对码时每秒刷新一次界面
+  useEffect(() => {
+    if (!sync.pairCode) return;
+    const t = setInterval(() => setTick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [sync.pairCode]);
 
   // 配置改动自动保存（防抖）
   useEffect(() => {
@@ -223,6 +251,53 @@ export default function App() {
     setLogsCopied(true);
     setTimeout(() => setLogsCopied(false), 1500);
   };
+
+  /* ---------------- 手机备份 ---------------- */
+
+  const handleCopyAddr = async (text: string) => {
+    await window.api.copy(text);
+    setCopiedAddr(text);
+    setTimeout(() => setCopiedAddr((cur) => (cur === text ? '' : cur)), 1500);
+  };
+
+  const handlePair = async () => {
+    setSync(await window.api.newPairCode());
+  };
+
+  const handleRemoveDevice = async (id: string) => {
+    setSync(await window.api.removeDevice(id));
+  };
+
+  const handleChooseBackupDir = async () => {
+    const dir = await window.api.chooseDirectory('选择手机备份保存目录');
+    if (dir) setConfig((prev) => ({ ...prev!, backupDir: dir }));
+  };
+
+  const handleSaveWebhook = async () => {
+    if (!webhookInput.trim()) return;
+    const res = await window.api.saveWebhook(webhookInput.trim());
+    if (res.ok) {
+      setSync(res.sync);
+      setWebhookInput('');
+      setWebhookSaved(true);
+      setTimeout(() => setWebhookSaved(false), 1800);
+    } else {
+      alert(res.error || '保存 Webhook 失败');
+    }
+  };
+
+  const handleClearWebhook = async () => {
+    setSync(await window.api.clearWebhook());
+    setWebhookInput('');
+  };
+
+  const handlePushNow = async () => {
+    const res = await window.api.pushNow();
+    setSync(res.sync);
+  };
+
+  const pairRemain = sync.pairCode ? Math.max(0, Math.ceil((sync.pairCode.expiresAt - Date.now()) / 1000)) : 0;
+  const pairActive = !!sync.pairCode && pairRemain > 0;
 
   return (
     <div className="app">
@@ -446,6 +521,121 @@ export default function App() {
             </p>
           </section>
         )}
+
+        {/* 手机备份：配对、地址与备份概览 */}
+        <section className="card sync-card">
+          <div className="card-head">
+            <h2>
+              手机备份
+              <span className={`token-badge ${sync.running ? 'on' : ''}`}>
+                {sync.running ? `运行中 · 端口 ${sync.port}` : config.syncEnabled === false ? '已关闭' : '未启动'}
+              </span>
+            </h2>
+            <button className="btn btn-ghost" onClick={() => setDrawerOpen(true)}>备份设置</button>
+          </div>
+
+          {sync.error && <div className="alert alert-error">{sync.error}</div>}
+
+          {config.syncEnabled === false ? (
+            <div className="empty">手机备份已关闭，可在「⚙ 设置 → 手机备份」中开启</div>
+          ) : (
+            <>
+              <div className="sync-grid">
+                <div className="sync-item">
+                  <div className="url-label">公网地址（推送到手机 / 手动复制到 App）</div>
+                  {publicUrl ? (
+                    <div className="sync-addr">
+                      <code className="sync-code">{publicUrl}</code>
+                      <button className="btn btn-sm" onClick={() => void handleCopyAddr(publicUrl)}>
+                        {copiedAddr === publicUrl ? '已复制 ✓' : '复制'}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="sync-muted">启动隧道后生成；配置飞书推送后，地址变化会自动发给你</div>
+                  )}
+                </div>
+                <div className="sync-item">
+                  <div className="url-label">局域网地址（同一 Wi-Fi 下手机直连，更快）</div>
+                  {sync.lanUrls.length > 0 ? (
+                    sync.lanUrls.map((u) => (
+                      <div className="sync-addr" key={u}>
+                        <code className="sync-code">{u}</code>
+                        <button className="btn btn-sm" onClick={() => void handleCopyAddr(u)}>
+                          {copiedAddr === u ? '已复制 ✓' : '复制'}
+                        </button>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="sync-muted">
+                      {config.syncLan === false ? '已在设置中关闭局域网访问' : '未检测到可用的局域网网卡'}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="sync-pair-row">
+                <div className="setting-text">
+                  <div className="setting-title">配对新手机</div>
+                  <div className="setting-desc">
+                    在手机 Tunwell App「连接设置」填入上面的服务器地址，再输入配对码（5 分钟有效，仅可使用一次）
+                  </div>
+                </div>
+                <div className="sync-pair-actions">
+                  {pairActive && (
+                    <span className="pair-code" title="一次性配对码">
+                      {sync.pairCode!.code}
+                      <small>
+                        {Math.floor(pairRemain / 60)}:{String(pairRemain % 60).padStart(2, '0')}
+                      </small>
+                    </span>
+                  )}
+                  <button className="btn btn-primary" disabled={!sync.running} onClick={() => void handlePair()}>
+                    {pairActive ? '重新生成' : '生成配对码'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="sync-meta">
+                <span>
+                  备份目录 <code>{sync.backupDir}</code>
+                </span>
+                <span>
+                  已备份 <strong>{sync.fileCount}</strong> 个文件 · {formatBytes(sync.totalBytes)}
+                  {sync.freeBytes !== null && ` · 磁盘剩余 ${formatBytes(sync.freeBytes)}`}
+                </span>
+              </div>
+
+              {sync.devices.length > 0 && (
+                <div className="sync-list">
+                  <div className="sync-list-title">已配对设备（{sync.devices.length}）</div>
+                  {sync.devices.map((d) => (
+                    <div className="sync-row" key={d.id}>
+                      <span className="sync-file">{d.name}</span>
+                      <span className="sync-muted">最近连接 {formatTime(d.lastSeenAt)}</span>
+                      <button className="btn btn-ghost btn-sm" onClick={() => void handleRemoveDevice(d.id)}>
+                        移除
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {sync.recent.length > 0 && (
+                <div className="sync-list">
+                  <div className="sync-list-title">最近备份</div>
+                  {sync.recent.slice(0, 8).map((f) => (
+                    <div className="sync-row" key={f.id}>
+                      <span className="sync-file" title={f.relPath}>{f.name}</span>
+                      <span className="sync-muted">
+                        {f.deviceName} · {formatBytes(f.size)} · {formatTime(f.backedUpAt)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </section>
       </main>
 
       {/* 右侧设置抽屉 */}
@@ -634,6 +824,132 @@ export default function App() {
                   </div>
                 </div>
               )}
+
+              <div className="setting-group">
+                <h3>手机备份</h3>
+                <div className="setting-row">
+                  <div className="setting-text">
+                    <div className="setting-title">启用手机备份</div>
+                    <div className="setting-desc">随应用启动本地备份服务，手机 App 可配对备份照片/视频</div>
+                  </div>
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      checked={config.syncEnabled !== false}
+                      onChange={(e) => setConfig((prev) => ({ ...prev!, syncEnabled: e.target.checked }))}
+                    />
+                    <span className="switch-track"><span className="switch-knob" /></span>
+                  </label>
+                </div>
+
+                {config.syncEnabled !== false && (
+                  <>
+                    <div className="setting-row">
+                      <div className="setting-text">
+                        <div className="setting-title">允许局域网访问</div>
+                        <div className="setting-desc">同一 Wi-Fi 下手机直连，速度快且不经过 Cloudflare</div>
+                      </div>
+                      <label className="switch">
+                        <input
+                          type="checkbox"
+                          checked={config.syncLan !== false}
+                          onChange={(e) => setConfig((prev) => ({ ...prev!, syncLan: e.target.checked }))}
+                        />
+                        <span className="switch-track"><span className="switch-knob" /></span>
+                      </label>
+                    </div>
+                    <div className="setting-row">
+                      <div className="setting-text">
+                        <div className="setting-title">备份端口</div>
+                        <div className="setting-desc">被占用会自动顺延；修改后自动重启备份服务</div>
+                      </div>
+                      <input
+                        className="input mono drawer-input"
+                        type="number"
+                        min="1024"
+                        max="65535"
+                        value={config.syncPort}
+                        onChange={(e) => setConfig((prev) => ({ ...prev!, syncPort: Number(e.target.value) || 9527 }))}
+                      />
+                    </div>
+                    <div className="setting-row setting-row-col">
+                      <div className="setting-text">
+                        <div className="setting-title">备份保存目录</div>
+                        <div className="setting-desc">照片/视频按 年/月 存入该目录；留空使用默认目录 {sync.backupDir}</div>
+                      </div>
+                      <div className="dir-picker">
+                        <input
+                          className="input mono"
+                          value={config.backupDir}
+                          placeholder={sync.backupDir}
+                          onChange={(e) => setConfig((prev) => ({ ...prev!, backupDir: e.target.value }))}
+                        />
+                        <button className="btn" onClick={() => void handleChooseBackupDir()}>选择</button>
+                      </div>
+                    </div>
+                    <div className="setting-row">
+                      <div className="setting-text">
+                        <div className="setting-title">启动隧道后自动推送地址到飞书</div>
+                        <div className="setting-desc">临时域名每次重启都会变化，收到推送后把新地址粘贴到 App 即可</div>
+                      </div>
+                      <label className="switch">
+                        <input
+                          type="checkbox"
+                          checked={config.pushOnTunnelStart !== false}
+                          onChange={(e) => setConfig((prev) => ({ ...prev!, pushOnTunnelStart: e.target.checked }))}
+                        />
+                        <span className="switch-track"><span className="switch-knob" /></span>
+                      </label>
+                    </div>
+                    <div className="setting-row setting-row-col">
+                      <div className="setting-text">
+                        <div className="setting-title">
+                          飞书机器人 Webhook
+                          <span className={`token-badge ${sync.webhook.configured ? 'on' : ''}`}>
+                            {sync.webhook.configured ? '已配置' : '未配置'}
+                          </span>
+                        </div>
+                        <div className="setting-desc">
+                          {sync.webhook.encryptionAvailable
+                            ? 'Webhook 经系统加密后保存在本机，不会显示在界面或配置文件中'
+                            : '当前系统不支持加密存储，Webhook 将以混淆方式保存，请注意本机安全'}
+                        </div>
+                      </div>
+                      <input
+                        className="input mono"
+                        type="password"
+                        placeholder={sync.webhook.configured ? '已保存，输入可替换' : '粘贴飞书群机器人 Webhook 地址'}
+                        value={webhookInput}
+                        onChange={(e) => setWebhookInput(e.target.value)}
+                      />
+                      <div className="token-actions">
+                        <button className="btn" disabled={!webhookInput.trim()} onClick={() => void handleSaveWebhook()}>
+                          {webhookSaved ? '已保存 ✓' : '保存 Webhook'}
+                        </button>
+                        {sync.webhook.configured && (
+                          <button className="btn btn-ghost" onClick={() => void handleClearWebhook()}>清除</button>
+                        )}
+                        <button
+                          className="btn btn-primary"
+                          disabled={!sync.webhook.configured || !publicUrl}
+                          onClick={() => void handlePushNow()}
+                        >
+                          立即推送当前地址
+                        </button>
+                      </div>
+                      {sync.lastPush && (
+                        <div className={`setting-desc${sync.lastPush.ok ? '' : ' push-fail'}`}>
+                          {formatTime(sync.lastPush.at)} · {sync.lastPush.message}
+                        </div>
+                      )}
+                      <div className="setting-desc token-help">
+                        获取方式：飞书群 → 设置 → 群机器人 → 添加机器人 → 自定义机器人 → 复制 Webhook 地址（无需开启签名校验）。
+                        推送内容仅包含公网地址与局域网地址，不含设备 Token。
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
 
               <div className="setting-group">
                 <h3>关于</h3>

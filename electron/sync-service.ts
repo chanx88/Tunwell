@@ -60,6 +60,8 @@ export interface SyncServiceOptions {
   port: number;
   host?: string;
   backupDir: string;
+  /** 配对设备列表的存放目录（默认与备份目录同在 .tunwell 下；主进程传 userData 以免切换备份目录后需重新配对） */
+  dataDir?: string;
   serverName?: string;
   version?: string;
   chunkSize?: number;
@@ -189,7 +191,7 @@ async function startSyncService(opts: SyncServiceOptions): Promise<SyncServiceHa
   const store = new BackupStore(root);
   store.init();
   const upDir = uploadsDir(root);
-  const devicesFile = path.join(metaDir(root), 'devices.json');
+  const devicesFile = opts.dataDir ? path.join(opts.dataDir, 'sync-devices.json') : path.join(metaDir(root), 'devices.json');
 
   /* ---------------- 设备与配对状态 ---------------- */
 
