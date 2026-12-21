@@ -32,7 +32,9 @@
 
 ### `POST /api/pair`（公开）
 
-请求：`{ "code": "123456", "deviceName": "我的 Android 手机" }`
+请求：`{ "code": "123456", "deviceName": "我的 Android 手机", "deviceModel": "Xiaomi 14" }`
+
+- `deviceModel` 可选：手机型号（如 `Build.MANUFACTURER + Build.MODEL`），服务端清洗控制字符并截断到 60 字符后存入设备记录，用于电脑端按手机名/型号筛选已备份文件。
 
 响应 200：
 
@@ -43,6 +45,8 @@
 错误：401 `PAIR_INVALID` / `PAIR_EXPIRED`，429 `PAIR_LOCKED`（带 `retryAfter` 秒数）。
 
 ### `GET /api/me`（鉴权）
+
+请求头可带 `X-Device-Model: <手机型号>`：非空且与设备记录不同时，服务端更新该设备的型号（旧版本配对、未上报型号的设备无需重新配对即可补全）。
 
 ```json
 { "serverName": "OldPC", "version": "0.0.9", "chunkSize": 8388608, "maxChunkSize": 16777216,
@@ -89,9 +93,21 @@
 
 取消会话并清理临时文件。
 
-### `GET /api/files?limit=20`（鉴权）
+### `GET /api/files?limit=20&offset=0&deviceId=…`（鉴权）
 
-返回最近备份的文件列表（按 `backedUpAt` 倒序，`limit` 1~100）。
+返回已备份文件列表（按 `backedUpAt` 倒序）。查询参数：`limit` 1~100（默认 20）、`offset` 起始偏移（默认 0）、`deviceId` 只看某台手机的备份（省略为全部）。
+
+```json
+{ "files": [ { "fileId": "uuid", "name": "IMG_0001.jpg", "relPath": "2025/05/IMG_0001.jpg",
+               "size": 12345, "sha256": "…", "mime": "image/jpeg", "mtime": 1700000000000,
+               "deviceId": "uuid", "deviceName": "我的 Android 手机", "deviceModel": "Xiaomi 14",
+               "backedUpAt": 1700000000000 } ],
+  "total": 28, "offset": 0, "limit": 20 }
+```
+
+- `total` 为满足过滤条件的总数（用于分页）。
+- 旧索引条目缺少 `deviceModel` 时用当前设备记录补全，仍为空则为空串。
+- 桌面端本地 IPC `sync:files` 在此基础上额外返回 `sources`（按 `deviceId` 聚合的文件数/手机名/型号），供界面筛选按钮使用；`sync:file:open` 用于打开文件或定位到文件夹（校验路径必须在备份目录内）。
 
 ## 存储布局
 
@@ -102,7 +118,7 @@
   .tunwell/uploads/<sid>.part    上传中的分片临时文件
   .tunwell/uploads/<sid>.json    上传会话（断点续传），24 小时过期自动清理
 <Electron userData>/
-  sync-devices.json              已配对设备（仅 tokenHash），切换备份目录无需重新配对
+  sync-devices.json              已配对设备（id/name/model/tokenHash），切换备份目录无需重新配对
   feishu-webhook.dat             飞书机器人 Webhook（safeStorage 加密；不可用时 Base64 混淆）
 ```
 

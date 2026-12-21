@@ -405,7 +405,7 @@ class BackupEngine extends ChangeNotifier {
     final sha = await _sha256(file);
     if (_cancelled) return;
 
-    final api = SyncApi(baseUrl, token: settings.deviceToken);
+    final api = SyncApi(baseUrl, token: settings.deviceToken, deviceModel: settings.deviceModel);
     try {
       final init = await _retry(() => api.initUpload(
             sha256: sha,

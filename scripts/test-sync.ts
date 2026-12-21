@@ -307,7 +307,7 @@ async function upload(
     check(r.status === 200, '重启前上传第 1 片');
 
     svc.close();
-    svc = await startSyncService({ port: 0, host: '127.0.0.1', backupDir, serverName: 'TestPC', version: '1.2.3', chunkSize: CHUNK, maxChunkSize: CHUNK * 2 });
+    svc = await startSyncService({ port: 0, host: '127.0.0.1', backupDir, serverName: 'TestPC', version: '1.2.3', chunkSize: CHUNK, maxChunkSize: CHUNK * 2, onLog: (m) => logs.push(m) });
     const port2: number = svc.port;
 
     r = await req(port2, 'GET', '/api/me', { token });
@@ -323,6 +323,91 @@ async function upload(
 
     r = await req(port2, 'DELETE', `/api/upload/${sidC}`, { token });
     check(r.status === 404, '已完成的会话被清理，无法再次操作');
+
+    console.log('已备份文件按手机名/型号过滤与查看:');
+    const pairB = svc.newPairCode();
+    r = await req(port2, 'POST', '/api/pair', { body: { code: pairB.code, deviceName: '第二台手机', deviceModel: 'Xiaomi 14' } });
+    check(r.status === 200 && typeof r.json.deviceToken === 'string', '带 deviceModel 的设备配对成功');
+    const tokenB = r.json.deviceToken;
+    const deviceIdB = r.json.deviceId;
+    check(
+      svc.getDevices().some((d: any) => d.id === deviceIdB && d.model === 'Xiaomi 14' && d.name === '第二台手机'),
+      '设备记录保存手机名称与型号'
+    );
+    check(logs.some((m) => m.includes('新设备已配对: 第二台手机（Xiaomi 14）')), '配对日志包含手机型号');
+
+    const cleanPair = svc.newPairCode();
+    r = await req(port2, 'POST', '/api/pair', { body: { code: cleanPair.code, deviceName: 'Sanitize', deviceModel: `  ${'A'.repeat(80)}\n\t ` } });
+    check(r.status === 200, '型号含控制字符/超长时仍可配对');
+    const cleanDev = svc.getDevices().find((d: any) => d.id === r.json.deviceId);
+    check(cleanDev?.model === 'A'.repeat(60), '手机型号被清洗并截断到 60 字符');
+
+    const fileB1 = await upload(port2, '', tokenB, 'xiaomi1.jpg', makeBuffer(4000, 7));
+    const fileB2 = await upload(port2, '', tokenB, 'xiaomi2.jpg', makeBuffer(4100, 8));
+    check(fileB1.complete?.status === 200 && fileB2.complete?.status === 200, '第二台设备上传 2 个文件成功');
+
+    r = await req(port2, 'GET', `/api/files?deviceId=${deviceIdB}`, { token });
+    check(
+      r.status === 200 &&
+        r.json.total === 2 &&
+        r.json.files.length === 2 &&
+        r.json.files.every((f: any) => f.deviceId === deviceIdB && f.deviceName === '第二台手机' && f.deviceModel === 'Xiaomi 14'),
+      '按设备过滤只返回该手机的文件并带手机名/型号'
+    );
+    check(r.json.files.every((f: any) => typeof f.mtime === 'number' && typeof f.fileId === 'string'), '文件条目包含修改时间与文件 ID');
+
+    r = await req(port2, 'GET', `/api/files?deviceId=${deviceId}`, { token });
+    check(r.status === 200 && r.json.total === 6 && r.json.files.every((f: any) => f.deviceId === deviceId), '另一台设备的文件数量正确');
+    check(r.json.files.every((f: any) => f.deviceModel === ''), '未上报型号的旧设备文件型号为空串而不是 undefined');
+
+    r = await req(port2, 'GET', '/api/files?limit=100', { token });
+    const allFiles = r.json.files as any[];
+    const page = await req(port2, 'GET', '/api/files?limit=1&offset=1', { token });
+    check(
+      allFiles.length === 8 &&
+        page.status === 200 &&
+        page.json.total === 8 &&
+        page.json.limit === 1 &&
+        page.json.offset === 1 &&
+        page.json.files.length === 1,
+      '/api/files 支持 limit/offset 分页并返回总数'
+    );
+    check(page.json.files[0].fileId === allFiles[1].fileId, '分页结果与完整列表顺序一致');
+
+    const listed = svc.listFiles({});
+    check(listed.total === 8 && listed.items.length === 8, 'listFiles 句柄返回总数与条目');
+    const srcB = listed.sources.find((s: any) => s.deviceId === deviceIdB);
+    const srcA = listed.sources.find((s: any) => s.deviceId === deviceId);
+    check(
+      !!srcB && srcB.deviceName === '第二台手机' && srcB.deviceModel === 'Xiaomi 14' && srcB.fileCount === 2,
+      'sources 按设备聚合第二台手机的文件数与型号'
+    );
+    check(!!srcA && srcA.deviceName === 'Pixel 8' && srcA.fileCount === 6, 'sources 按设备聚合第一台手机的文件数');
+    check(!listed.sources.some((s: any) => s.deviceId === cleanDev?.id), '没有备份文件的设备不出现在来源筛选中');
+
+    const listedB = svc.listFiles({ deviceId: deviceIdB, limit: 1 });
+    check(
+      listedB.total === 2 && listedB.items.length === 1 && listedB.items[0].deviceId === deviceIdB && listedB.sources.length === 2,
+      'listFiles 按设备过滤并分页，sources 仍返回全部来源'
+    );
+    check(svc.listFiles({ deviceId: 'not-exist' }).total === 0, '不存在的设备过滤返回空列表');
+
+    const fileId = listed.items[0].id;
+    check(svc.getFileById(fileId)?.id === fileId, 'getFileById 可按文件 ID 取到条目');
+    check(svc.getFileById('not-exist') === null, 'getFileById 未知 ID 返回 null');
+
+    // 老设备访问 /api/me 时顺带上报型号，无需重新配对
+    r = await req(port2, 'GET', '/api/me', { token, headers: { 'x-device-model': 'Pixel 8 Pro' } });
+    check(
+      r.status === 200 && svc.getDevices().some((d: any) => d.id === deviceId && d.model === 'Pixel 8 Pro'),
+      '旧设备携带 X-Device-Model 访问 /api/me 自动补全型号'
+    );
+    r = await req(port2, 'GET', `/api/files?deviceId=${deviceId}`, { token });
+    check(r.status === 200 && r.json.files.every((f: any) => f.deviceModel === 'Pixel 8 Pro'), '旧文件展示时用当前设备型号补全');
+    check(
+      svc.listFiles({}).sources.find((s: any) => s.deviceId === deviceId)?.deviceModel === 'Pixel 8 Pro',
+      '来源筛选中的旧设备型号同步更新'
+    );
 
     console.log('设备移除与配对锁定:');
     check(svc.removeDevice(deviceId) === true, 'removeDevice 移除已配对设备');

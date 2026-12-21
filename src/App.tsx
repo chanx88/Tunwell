@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ACCENT_COLORS } from '../electron/types';
-import type { AppConfig, RuntimeState, Route, Protocol, UpdateState, TokenStatus, SyncState } from '../electron/types';
+import type { AppConfig, RuntimeState, Route, Protocol, UpdateState, TokenStatus, SyncState, SyncFileInfo, SyncFileSource } from '../electron/types';
 
 const EMPTY_RUNTIME: RuntimeState = { status: 'stopped', publicUrl: null, proxyPort: null, error: null, logs: [] };
 const EMPTY_UPDATE: UpdateState = {
@@ -58,6 +58,13 @@ export default function App() {
   const [sync, setSync] = useState<SyncState>(EMPTY_SYNC);
   const [webhookInput, setWebhookInput] = useState('');
   const [webhookSaved, setWebhookSaved] = useState(false);
+  const [fileFilter, setFileFilter] = useState('');
+  const [fileItems, setFileItems] = useState<SyncFileInfo[]>([]);
+  const [fileTotal, setFileTotal] = useState(0);
+  const [fileSources, setFileSources] = useState<SyncFileSource[]>([]);
+  const [filesLoading, setFilesLoading] = useState(false);
+  const [fileError, setFileError] = useState('');
+  const filesSeq = useRef(0);
   const [, setTick] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
@@ -96,6 +103,34 @@ export default function App() {
     const t = setInterval(() => setTick((n) => n + 1), 1000);
     return () => clearInterval(t);
   }, [sync.pairCode]);
+
+  // 已备份文件列表：文件数量变化或切换来源设备（手机名/型号）时刷新
+  useEffect(() => {
+    if (!sync.running) {
+      setFileItems([]);
+      setFileTotal(0);
+      setFileSources([]);
+      setFileError('');
+      return;
+    }
+    const seq = ++filesSeq.current;
+    setFilesLoading(true);
+    window.api
+      .listBackupFiles({ deviceId: fileFilter || undefined, limit: 20, offset: 0 })
+      .then((res) => {
+        if (seq !== filesSeq.current) return;
+        setFileItems(res.items);
+        setFileTotal(res.total);
+        setFileSources(res.sources);
+        setFileError('');
+      })
+      .catch((e) => {
+        if (seq === filesSeq.current) setFileError(String(e?.message || e));
+      })
+      .finally(() => {
+        if (seq === filesSeq.current) setFilesLoading(false);
+      });
+  }, [sync.running, sync.fileCount, fileFilter]);
 
   // 配置改动自动保存（防抖）
   useEffect(() => {
@@ -253,6 +288,30 @@ export default function App() {
   };
 
   /* ---------------- 手机备份 ---------------- */
+
+  const loadMoreFiles = async () => {
+    if (filesLoading) return;
+    const seq = filesSeq.current;
+    setFilesLoading(true);
+    try {
+      const res = await window.api.listBackupFiles({ deviceId: fileFilter || undefined, limit: 20, offset: fileItems.length });
+      if (seq !== filesSeq.current) return;
+      setFileItems((prev) => [...prev, ...res.items]);
+      setFileTotal(res.total);
+      setFileSources(res.sources);
+      setFileError('');
+    } catch (e) {
+      setFileError(String((e as { message?: string })?.message || e));
+    } finally {
+      if (seq === filesSeq.current) setFilesLoading(false);
+    }
+  };
+
+  const handleOpenFile = async (id: string, reveal: boolean) => {
+    const res = await window.api.openBackupFile(id, reveal);
+    if (!res.ok) setFileError(res.error || '打开文件失败');
+    else setFileError('');
+  };
 
   const handleCopyAddr = async (text: string) => {
     await window.api.copy(text);
@@ -616,7 +675,10 @@ export default function App() {
                   <div className="sync-list-title">已配对设备（{sync.devices.length}）</div>
                   {sync.devices.map((d) => (
                     <div className="sync-row" key={d.id}>
-                      <span className="sync-file">{d.name}</span>
+                      <span className="sync-file" title={d.model ? `${d.name} · ${d.model}` : d.name}>
+                        {d.name}
+                        {d.model ? <span className="sync-device-model"> · {d.model}</span> : null}
+                      </span>
                       <span className="sync-muted">最近连接 {formatTime(d.lastSeenAt)}</span>
                       <button className="btn btn-ghost btn-sm" onClick={() => void handleRemoveDevice(d.id)}>
                         移除
@@ -626,19 +688,62 @@ export default function App() {
                 </div>
               )}
 
-              {sync.recent.length > 0 && (
-                <div className="sync-list">
-                  <div className="sync-list-title">最近备份</div>
-                  {sync.recent.slice(0, 8).map((f) => (
-                    <div className="sync-row" key={f.id}>
-                      <span className="sync-file" title={f.relPath}>{f.name}</span>
-                      <span className="sync-muted">
-                        {f.deviceName} · {formatBytes(f.size)} · {formatTime(f.backedUpAt)}
-                      </span>
-                    </div>
-                  ))}
+              <div className="sync-list">
+                <div className="sync-list-title">
+                  已备份文件（{fileTotal}）
+                  {fileSources.length > 0 && (
+                    <span className="sync-muted sync-list-hint">按手机名 / 型号筛选后，点「查看」用系统程序打开，或点「文件夹」定位到磁盘位置</span>
+                  )}
                 </div>
-              )}
+                {fileSources.length > 0 && (
+                  <div className="sync-filter-row">
+                    <button
+                      className={`sync-chip ${fileFilter === '' ? 'on' : ''}`}
+                      onClick={() => setFileFilter('')}
+                    >
+                      全部设备（{fileSources.reduce((n, src) => n + src.fileCount, 0)}）
+                    </button>
+                    {fileSources.map((src) => (
+                      <button
+                        key={src.deviceId}
+                        className={`sync-chip ${fileFilter === src.deviceId ? 'on' : ''}`}
+                        onClick={() => setFileFilter(src.deviceId)}
+                        title={src.deviceModel ? `${src.deviceName} · ${src.deviceModel}` : src.deviceName}
+                      >
+                        {src.deviceName}
+                        {src.deviceModel ? ` · ${src.deviceModel}` : ''}（{src.fileCount}）
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {fileItems.length === 0 ? (
+                  <div className="sync-muted">{filesLoading ? '加载中…' : '暂无已备份文件'}</div>
+                ) : (
+                  fileItems.map((f) => (
+                    <div className="sync-row" key={f.id}>
+                      <div className="sync-file-wrap">
+                        <span className="sync-file" title={f.relPath}>{f.name}</span>
+                        <span className="sync-muted">
+                          {f.deviceName}
+                          {f.deviceModel ? ` · ${f.deviceModel}` : ''} · {formatBytes(f.size)} · {formatTime(f.backedUpAt)}
+                        </span>
+                      </div>
+                      <button className="btn btn-sm" onClick={() => void handleOpenFile(f.id, false)}>
+                        查看
+                      </button>
+                      <button className="btn btn-ghost btn-sm" onClick={() => void handleOpenFile(f.id, true)}>
+                        文件夹
+                      </button>
+                    </div>
+                  ))
+                )}
+                {fileItems.length < fileTotal && (
+                  <button className="btn btn-ghost btn-sm sync-more" disabled={filesLoading} onClick={() => void loadMoreFiles()}>
+                    {filesLoading ? '加载中…' : `加载更多（还有 ${fileTotal - fileItems.length} 个）`}
+                  </button>
+                )}
+                {fileError && <div className="push-fail sync-file-error">{fileError}</div>}
+              </div>
             </>
           )}
         </section>

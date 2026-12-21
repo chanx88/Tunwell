@@ -54,6 +54,8 @@ export interface AppConfig {
 export interface SyncDeviceInfo {
   id: string;
   name: string;
+  /** 手机型号（如 "Xiaomi 14" / "Pixel 8"）；旧版本配对时为空串 */
+  model: string;
   createdAt: number;
   lastSeenAt: number;
 }
@@ -73,6 +75,24 @@ export interface SyncFileInfo {
   backedUpAt: number;
   deviceId: string;
   deviceName: string;
+  /** 上传该文件的手机型号；旧索引条目缺省为空串 */
+  deviceModel: string;
+}
+
+/** 已备份文件的来源设备（用于按手机名 / 型号过滤） */
+export interface SyncFileSource {
+  deviceId: string;
+  deviceName: string;
+  deviceModel: string;
+  fileCount: number;
+  lastBackedUpAt: number;
+}
+
+/** 备份文件列表查询结果 */
+export interface SyncFileQueryResult {
+  total: number;
+  items: SyncFileInfo[];
+  sources: SyncFileSource[];
 }
 
 export interface PairCodeInfo {

@@ -1,4 +1,4 @@
-import type { AppConfig, RuntimeState, UpdateState, TokenStatus, SyncState, SyncPushResult } from '../electron/types';
+import type { AppConfig, RuntimeState, UpdateState, TokenStatus, SyncState, SyncPushResult, SyncFileQueryResult } from '../electron/types';
 
 export interface TunwellApi {
   platform: string;
@@ -20,6 +20,8 @@ export interface TunwellApi {
   // 手机备份
   newPairCode: () => Promise<SyncState>;
   removeDevice: (id: string) => Promise<SyncState>;
+  listBackupFiles: (opts?: { deviceId?: string; limit?: number; offset?: number }) => Promise<SyncFileQueryResult>;
+  openBackupFile: (id: string, reveal?: boolean) => Promise<{ ok: boolean; error?: string }>;
   saveWebhook: (url: string) => Promise<{ ok: boolean; encrypted: boolean; error?: string; sync: SyncState }>;
   clearWebhook: () => Promise<SyncState>;
   pushNow: () => Promise<{ result: SyncPushResult; sync: SyncState }>;

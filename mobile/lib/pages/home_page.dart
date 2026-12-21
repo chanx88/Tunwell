@@ -51,6 +51,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _init() async {
     await _refreshPermission();
     unawaited(_checkBattery());
+    unawaited(_refreshDeviceModel());
     await _refreshServer();
     _connSub = Connectivity().onConnectivityChanged.listen((results) {
       if (!mounted) return;
@@ -112,6 +113,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  /// 获取手机型号并保存；连接电脑时随请求头一起上报（老设备无需重新配对即可补全型号）
+  Future<void> _refreshDeviceModel() async {
+    final model = await NativeBridge.deviceModel();
+    if (!mounted || model.isEmpty || model == store.settings.deviceModel) return;
+    await store.update(store.settings.copyWith(deviceModel: model));
+  }
+
   Future<void> _refreshServer() async {
     final s = store.settings;
     if (!s.paired) return;
@@ -127,7 +135,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     ];
     String? lastError;
     for (final base in endpoints) {
-      final api = SyncApi(base, token: s.deviceToken);
+      final api = SyncApi(base, token: s.deviceToken, deviceModel: s.deviceModel);
       try {
         final info = await api.me();
         api.close();

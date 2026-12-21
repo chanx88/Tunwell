@@ -52,6 +52,7 @@ class SettingsStore extends ChangeNotifier {
       deviceToken: token,
       deviceId: prefs.getString('device_id') ?? '',
       deviceName: prefs.getString('device_name') ?? '我的 Android 手机',
+      deviceModel: prefs.getString('device_model') ?? '',
       serverName: prefs.getString('server_name') ?? '',
       chunkSize: prefs.getInt('chunk_size') ?? 8 * 1024 * 1024,
       autoBackup: prefs.getBool('auto_backup') ?? false,
@@ -88,6 +89,7 @@ class SettingsStore extends ChangeNotifier {
     await _prefs.setString('fallback_url', s.fallbackUrl);
     await _prefs.setString('device_id', s.deviceId);
     await _prefs.setString('device_name', s.deviceName);
+    await _prefs.setString('device_model', s.deviceModel);
     await _prefs.setString('server_name', s.serverName);
     await _prefs.setInt('chunk_size', s.chunkSize);
     await _prefs.setBool('auto_backup', s.autoBackup);
@@ -113,6 +115,7 @@ class SettingsStore extends ChangeNotifier {
     required String fallbackUrl,
     required PairResult pair,
     required String deviceName,
+    String deviceModel = '',
   }) async {
     await update(_settings.copyWith(
       primaryUrl: primaryUrl,
@@ -120,6 +123,7 @@ class SettingsStore extends ChangeNotifier {
       deviceToken: pair.deviceToken,
       deviceId: pair.deviceId,
       deviceName: deviceName,
+      deviceModel: deviceModel,
       serverName: pair.serverName,
       chunkSize: pair.chunkSize,
     ));

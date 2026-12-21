@@ -12,4 +12,13 @@ class NativeBridge {
       return false;
     }
   }
+
+  /// 手机型号（如 "Xiaomi 14"），配对时上报给电脑端用于按手机名/型号过滤备份文件
+  static Future<String> deviceModel() async {
+    try {
+      return (await _channel.invokeMethod<String>('deviceModel')) ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
 }

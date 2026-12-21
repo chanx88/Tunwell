@@ -15,7 +15,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import type { SyncFileInfo } from './types';
+import type { SyncFileInfo, SyncFileSource } from './types';
 
 const META_DIR = '.tunwell';
 
@@ -110,7 +110,11 @@ class BackupStore {
         if (raw && raw.files && typeof raw.files === 'object') {
           for (const [k, v] of Object.entries(raw.files)) {
             if (v && typeof v === 'object' && typeof (v as SyncFileInfo).relPath === 'string') {
-              this.files.set(k, v as SyncFileInfo);
+              const entry = v as SyncFileInfo;
+              // 兼容旧索引：补齐手机型号字段
+              if (typeof entry.deviceModel !== 'string') entry.deviceModel = '';
+              if (typeof entry.deviceName !== 'string') entry.deviceName = '';
+              this.files.set(k, entry);
             }
           }
         }
@@ -126,6 +130,47 @@ class BackupStore {
 
   listRecent(limit = 20): SyncFileInfo[] {
     return [...this.files.values()].sort((a, b) => b.backedUpAt - a.backedUpAt).slice(0, Math.max(0, limit));
+  }
+
+  /** 按来源设备过滤并分页列出已备份文件（按备份时间倒序） */
+  listFiles(opts: { deviceId?: string; limit?: number; offset?: number } = {}): { items: SyncFileInfo[]; total: number } {
+    const all = [...this.files.values()]
+      .filter((f) => !opts.deviceId || f.deviceId === opts.deviceId)
+      .sort((a, b) => b.backedUpAt - a.backedUpAt);
+    const offset = Math.max(0, Math.floor(opts.offset ?? 0));
+    const limit = Math.max(1, Math.min(500, Math.floor(opts.limit ?? 50)));
+    return { total: all.length, items: all.slice(offset, offset + limit) };
+  }
+
+  /** 汇总每个来源设备的文件数（包括已移除配对但文件仍在磁盘上的设备） */
+  listSources(): SyncFileSource[] {
+    const map = new Map<string, SyncFileSource>();
+    for (const f of this.files.values()) {
+      const key = f.deviceId || 'unknown';
+      const cur = map.get(key);
+      if (cur) {
+        cur.fileCount += 1;
+        cur.lastBackedUpAt = Math.max(cur.lastBackedUpAt, f.backedUpAt);
+        if (!cur.deviceModel && f.deviceModel) cur.deviceModel = f.deviceModel;
+        if (f.deviceName && (!cur.deviceName || cur.deviceName === '未知设备')) cur.deviceName = f.deviceName;
+      } else {
+        map.set(key, {
+          deviceId: key,
+          deviceName: f.deviceName || '未知设备',
+          deviceModel: f.deviceModel || '',
+          fileCount: 1,
+          lastBackedUpAt: f.backedUpAt,
+        });
+      }
+    }
+    return [...map.values()].sort((a, b) => b.lastBackedUpAt - a.lastBackedUpAt);
+  }
+
+  getById(id: string): SyncFileInfo | null {
+    for (const f of this.files.values()) {
+      if (f.id === id) return f;
+    }
+    return null;
   }
 
   stats(): { fileCount: number; totalBytes: number } {

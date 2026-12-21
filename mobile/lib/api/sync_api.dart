@@ -107,10 +107,13 @@ class IncompleteException extends SyncException {
 }
 
 class SyncApi {
-  SyncApi(this.baseUrl, {this.token});
+  SyncApi(this.baseUrl, {this.token, this.deviceModel});
 
   final String baseUrl;
   final String? token;
+
+  /// 手机型号：随请求头 X-Device-Model 上报，电脑端据此补全/更新已配对设备的型号
+  final String? deviceModel;
   final Dio _dio = Dio(BaseOptions(
     connectTimeout: const Duration(seconds: 10),
     receiveTimeout: const Duration(seconds: 30),
@@ -125,7 +128,10 @@ class SyncApi {
     ..connectionTimeout = const Duration(seconds: 15)
     ..idleTimeout = const Duration(seconds: 30);
 
-  Map<String, String> get _auth => {if (token != null && token!.isNotEmpty) 'Authorization': 'Bearer $token'};
+  Map<String, String> get _auth => {
+        if (token != null && token!.isNotEmpty) 'Authorization': 'Bearer $token',
+        if (deviceModel != null && deviceModel!.isNotEmpty) 'X-Device-Model': deviceModel!,
+      };
 
   void close() {
     _dio.close();
@@ -234,12 +240,16 @@ class SyncApi {
     }
   }
 
-  /// 用 6 位配对码换取设备 Token（一次性）
-  Future<PairResult> pair(String code, String deviceName) async {
+  /// 用 6 位配对码换取设备 Token（一次性）；同时上报手机型号供电脑端区分设备
+  Future<PairResult> pair(String code, String deviceName, {String deviceModel = ''}) async {
     final json = await _request(
       'POST',
       '/api/pair',
-      body: {'code': code, 'deviceName': deviceName},
+      body: {
+        'code': code,
+        'deviceName': deviceName,
+        if (deviceModel.isNotEmpty) 'deviceModel': deviceModel,
+      },
       headers: {'Content-Type': Headers.jsonContentType},
     );
     return PairResult.fromJson(json);

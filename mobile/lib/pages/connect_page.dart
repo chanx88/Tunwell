@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../api/sync_api.dart';
 import '../core/server_url.dart';
+import '../services/native_bridge.dart';
 import '../services/settings_store.dart';
 import 'home_page.dart';
 
@@ -118,18 +119,20 @@ class _ConnectPageState extends State<ConnectPage> {
     final deviceName = _name.text.trim().isEmpty ? '我的 Android 手机' : _name.text.trim();
 
     setState(() => _busy = true);
+    final deviceModel = await NativeBridge.deviceModel();
     final candidates = <String>[primary, if (fallback.isNotEmpty && fallback != primary) fallback];
     String? lastError;
     for (final base in candidates) {
       final api = SyncApi(base);
       try {
-        final pair = await api.pair(code, deviceName);
+        final pair = await api.pair(code, deviceName, deviceModel: deviceModel);
         api.close();
         await store.savePairing(
           primaryUrl: primary,
           fallbackUrl: fallback,
           pair: pair,
           deviceName: deviceName,
+          deviceModel: deviceModel,
         );
         if (!mounted) return;
         _snack('已连接：${pair.serverName}');

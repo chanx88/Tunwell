@@ -130,6 +130,7 @@ class AppSettings {
     this.deviceToken = '',
     this.deviceId = '',
     this.deviceName = '我的 Android 手机',
+    this.deviceModel = '',
     this.serverName = '',
     this.chunkSize = 8 * 1024 * 1024,
     this.autoBackup = false,
@@ -149,6 +150,9 @@ class AppSettings {
   final String deviceToken;
   final String deviceId;
   final String deviceName;
+
+  /// 手机型号（配对或连接时从原生侧获取），上报给电脑端用于区分多台手机
+  final String deviceModel;
   final String serverName;
   final int chunkSize;
   final bool autoBackup;
@@ -180,6 +184,7 @@ class AppSettings {
     String? deviceToken,
     String? deviceId,
     String? deviceName,
+    String? deviceModel,
     String? serverName,
     int? chunkSize,
     bool? autoBackup,
@@ -197,6 +202,7 @@ class AppSettings {
       deviceToken: deviceToken ?? this.deviceToken,
       deviceId: deviceId ?? this.deviceId,
       deviceName: deviceName ?? this.deviceName,
+      deviceModel: deviceModel ?? this.deviceModel,
       serverName: serverName ?? this.serverName,
       chunkSize: chunkSize ?? this.chunkSize,
       autoBackup: autoBackup ?? this.autoBackup,
