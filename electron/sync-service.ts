@@ -935,6 +935,30 @@ async function startSyncService(opts: SyncServiceOptions): Promise<SyncServiceHa
       return;
     }
 
+    // 删除一个已备份文件（原文件 + 索引 + 缩略图缓存）；重复删除按 404 处理，手机端视为已删除
+    const fileDelete = /^\/api\/files\/([A-Za-z0-9-]+)$/.exec(p);
+    if (fileDelete && method === 'DELETE') {
+      await drain(req);
+      const entry = store.getById(fileDelete[1]);
+      if (!entry) {
+        sendJson(res, 404, { error: '文件不存在或已删除', code: 'FILE_NOT_FOUND' });
+        return;
+      }
+      const removed = await store.deleteById(entry.id);
+      if (!removed.ok) {
+        sendJson(res, 500, { error: removed.error, code: removed.code });
+        return;
+      }
+      onChange();
+      sendJson(res, 200, {
+        ok: true,
+        fileId: entry.id,
+        name: entry.name,
+        relPath: entry.relPath,
+      });
+      return;
+    }
+
     // 缩略图 / 原文件（供手机端首页画廊与恢复下载）
     let fm = /^\/api\/files\/([A-Za-z0-9-]+)\/(content|thumb)$/.exec(p);
     if (fm) {
@@ -942,6 +966,11 @@ async function startSyncService(opts: SyncServiceOptions): Promise<SyncServiceHa
       if (!entry) {
         await drain(req);
         sendJson(res, 404, { error: '文件不存在或索引已更新', code: 'FILE_NOT_FOUND' });
+        return;
+      }
+      if (!store.isAvailable(entry)) {
+        await drain(req);
+        sendJson(res, 404, { error: '文件已不在磁盘上（可能被移动或删除）', code: 'FILE_MISSING' });
         return;
       }
       if (fm[2] === 'thumb') {

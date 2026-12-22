@@ -35,12 +35,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _autoChecking = false;
   bool _wasBusy = false;
 
-  // 多选恢复
+  // 多选：恢复到手机 / 删除电脑端备份
   bool _selecting = false;
   final Set<String> _selectedIds = {};
   bool _restoring = false;
   int _restoreDone = 0;
   int _restoreTotal = 0;
+  bool _deleting = false;
+  int _deleteDone = 0;
+  int _deleteTotal = 0;
 
   SettingsStore get store => widget.store;
 
@@ -220,6 +223,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _toggleSelect(BackedUpFile f) {
+    if (_restoring || _deleting) return;
     setState(() {
       if (_selectedIds.contains(f.id)) {
         _selectedIds.remove(f.id);
@@ -231,6 +235,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _enterSelection(BackedUpFile f) {
+    if (_restoring || _deleting) return;
     setState(() {
       _selecting = true;
       _selectedIds
@@ -256,7 +261,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _restoreSelected() async {
-    if (_restoring) return;
+    if (_restoring || _deleting) return;
     final targets = _repo.files.where((f) => _selectedIds.contains(f.id)).toList();
     if (targets.isEmpty) return;
     setState(() {
@@ -292,7 +297,77 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _deleteSelected() async {
+    if (_deleting || _restoring) return;
+    final targets = _repo.files.where((f) => _selectedIds.contains(f.id)).toList();
+    if (targets.isEmpty) return;
+    final theme = Theme.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除备份文件？'),
+        content: Text(
+          '将从电脑端删除选中的 ${targets.length} 个备份文件，并清除手机上的缩略图和原图缓存。\n\n'
+          '此操作不可恢复。不会删除手机相册里的原片。',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: theme.colorScheme.error,
+              foregroundColor: theme.colorScheme.onError,
+            ),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _deleting = true;
+      _deleteDone = 0;
+      _deleteTotal = targets.length;
+    });
+    late final DeleteOutcome outcome;
+    try {
+      outcome = await _repo.deleteFiles(
+        targets,
+        onProgress: (done, total, name) {
+          if (mounted) setState(() => _deleteDone = done);
+        },
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _deleting = false);
+        _snack('删除失败：$e');
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _deleting = false;
+      _selecting = false;
+      _selectedIds.clear();
+    });
+    if (outcome.ok) {
+      _snack('已删除 ${outcome.deleted} 个备份文件');
+    } else if (outcome.deleted > 0) {
+      _snack('已删除 ${outcome.deleted} 个，失败 ${outcome.failures.length} 个：${outcome.failures.first}');
+    } else {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('删除失败'),
+          content: Text(outcome.failures.join('\n')),
+          actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('知道了'))],
+        ),
+      );
+    }
+  }
+
   Future<void> _switchType(String type) async {
+    if (_restoring || _deleting) return;
     if (_repo.mediaType == type) return;
     _exitSelection();
     setState(() {});
@@ -300,6 +375,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _switchModel(String? model) async {
+    if (_restoring || _deleting) return;
     if (_repo.modelFilter == model) return;
     _exitSelection();
     setState(() {});
@@ -417,7 +493,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         children: [
           IconButton(
             tooltip: '取消选择',
-            onPressed: _restoring ? null : () => setState(_exitSelection),
+            onPressed: _restoring || _deleting ? null : () => setState(_exitSelection),
             icon: const Icon(Icons.close_rounded),
           ),
           Expanded(
@@ -427,7 +503,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           ),
           TextButton(
-            onPressed: _restoring ? null : () => setState(() => allSelected ? _selectedIds.clear() : _selectAllLoaded()),
+            onPressed: _restoring || _deleting
+                ? null
+                : () => setState(() => allSelected ? _selectedIds.clear() : _selectAllLoaded()),
             child: Text(allSelected ? '取消全选' : '全选'),
           ),
         ],
@@ -759,33 +837,52 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Widget _buildSelectionBar(ThemeData theme) {
+    final busy = _restoring || _deleting;
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,
         border: Border(top: BorderSide(color: theme.colorScheme.outlineVariant.withValues(alpha: 0.6))),
       ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              _restoring
-                  ? '正在恢复到手机 $_restoreDone/$_restoreTotal…'
-                  : _selectedIds.isEmpty
-                      ? '选择要恢复到手机的文件'
-                      : '已选 ${_selectedIds.length} 个文件',
-              style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+      child: busy
+          ? Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    _restoring
+                        ? '正在恢复到手机 $_restoreDone/$_restoreTotal…'
+                        : '正在删除 $_deleteDone/$_deleteTotal…',
+                    style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+              ],
+            )
+          : Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _selectedIds.isEmpty ? null : _deleteSelected,
+                    icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                    label: const Text('删除'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: theme.colorScheme.error,
+                      side: BorderSide(color: theme.colorScheme.error.withValues(alpha: 0.5)),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: _selectedIds.isEmpty ? null : _restoreSelected,
+                    icon: const Icon(Icons.download_done_rounded, size: 18),
+                    label: const Text('恢复到手机'),
+                    style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8)),
+                  ),
+                ),
+              ],
             ),
-          ),
-          FilledButton.icon(
-            onPressed: _restoring || _selectedIds.isEmpty ? null : _restoreSelected,
-            icon: _restoring
-                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.download_done_rounded, size: 18),
-            label: Text(_restoring ? '恢复中…' : '恢复到手机'),
-          ),
-        ],
-      ),
     );
   }
 

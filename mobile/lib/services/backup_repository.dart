@@ -24,15 +24,29 @@ class RestoreOutcome {
   bool get ok => failures.isEmpty;
 }
 
+/// 从电脑删除备份文件的结果
+class DeleteOutcome {
+  DeleteOutcome({required this.deleted, required this.failures});
+
+  final int deleted;
+  final List<String> failures;
+
+  bool get ok => failures.isEmpty;
+}
+
 /// 电脑端已备份文件的画廊仓库：
 /// - 按手机型号 / 媒体类型（默认图片）分页拉取 `/api/files`
 /// - 缩略图与原图磁盘缓存（按 fileId 存放临时目录）
 /// - 自动在主/备地址间切换；Token 失效时用设备标识免配对重连
-/// - 下载原文件并保存到手机相册（恢复）
+/// - 下载原文件并保存到手机相册（恢复）、删除电脑端备份与对应缓存
 class BackupRepository extends ChangeNotifier {
-  BackupRepository(this.store);
+  BackupRepository(this.store, {Future<Directory> Function()? temporaryDirectory})
+      : _temporaryDirectory = temporaryDirectory ?? getTemporaryDirectory;
 
   final SettingsStore store;
+
+  /// 测试可注入临时目录；生产环境使用系统缓存目录
+  final Future<Directory> Function() _temporaryDirectory;
 
   static const int pageSize = 60;
 
@@ -328,10 +342,25 @@ class BackupRepository extends ChangeNotifier {
   final List<Completer<void>> _thumbWaiters = [];
   Directory? _tempDir;
 
-  Future<Directory> _tempRoot() async {
+  /// 每次清空缓存时递增；在途的缩略图/原图请求据此丢弃结果，避免清空后又写回缓存。
+  int _cacheGeneration = 0;
+
+  /// 已成功从电脑端删除的文件 ID；在途加载不再为它们写缓存。
+  final Set<String> _evictedFileIds = {};
+
+  bool _cacheStillValid(String fileId, int generation) =>
+      generation == _cacheGeneration && !_evictedFileIds.contains(fileId);
+
+  Future<Directory> _cacheRoot() async {
     if (_tempDir != null) return _tempDir!;
-    final base = await getTemporaryDirectory();
-    final dir = Directory('${base.path}/tunwell_cache');
+    final base = await _temporaryDirectory();
+    return Directory('${base.path}/tunwell_cache');
+  }
+
+  Future<Directory> _tempRoot() async {
+    final cached = _tempDir;
+    if (cached != null) return cached;
+    final dir = await _cacheRoot();
     await dir.create(recursive: true);
     _tempDir = dir;
     return dir;
@@ -356,21 +385,26 @@ class BackupRepository extends ChangeNotifier {
   /// 获取缩略图本地文件；视频没有缩略图时返回 null（界面显示占位图）。
   /// 加载失败不会永久缓存：稍后自动重试，手动刷新时立即重试。
   Future<File?> loadThumb(BackedUpFile f) {
+    if (_evictedFileIds.contains(f.id)) return Future.value(null);
     final existing = _thumbFutures[f.id];
     if (existing != null) return existing;
     final retryAt = _thumbRetryAt[f.id];
     if (retryAt != null && DateTime.now().isBefore(retryAt)) return Future.value(null);
+    final generation = _cacheGeneration;
     late final Future<File?> fut;
     fut = () async {
       try {
-        final file = await _loadThumb(f);
+        final file = await _loadThumb(f, generation);
+        if (!_cacheStillValid(f.id, generation)) return null;
         if (file == null) {
           _thumbRetryAt[f.id] = DateTime.now().add(const Duration(seconds: 4));
           if (identical(_thumbFutures[f.id], fut)) _thumbFutures.remove(f.id);
         }
         return file;
       } catch (_) {
-        _thumbRetryAt[f.id] = DateTime.now().add(const Duration(seconds: 4));
+        if (_cacheStillValid(f.id, generation)) {
+          _thumbRetryAt[f.id] = DateTime.now().add(const Duration(seconds: 4));
+        }
         if (identical(_thumbFutures[f.id], fut)) _thumbFutures.remove(f.id);
         return null;
       }
@@ -379,32 +413,40 @@ class BackupRepository extends ChangeNotifier {
     return fut;
   }
 
-  Future<File?> _loadThumb(BackedUpFile f) async {
+  Future<File?> _loadThumb(BackedUpFile f, int generation) async {
+    if (!_cacheStillValid(f.id, generation)) return null;
     final root = await _tempRoot();
+    if (!_cacheStillValid(f.id, generation)) return null;
     final dir = Directory('${root.path}/thumbs');
     final cache = File('${dir.path}/${f.id}.jpg');
     if (await cache.exists()) {
       final len = await cache.length();
       // 缓存必须是合法图片且不超过 50KB（旧版本缓存的网页或超大缩略图会被丢弃重下）
-      if (len > 0 && len <= kThumbMaxBytes && await _isValidCachedImage(cache)) return cache;
+      if (len > 0 && len <= kThumbMaxBytes && await _isValidCachedImage(cache)) {
+        return _cacheStillValid(f.id, generation) ? cache : null;
+      }
       try {
         await cache.delete();
       } catch (_) {}
     }
+    if (!_cacheStillValid(f.id, generation)) return null;
     await dir.create(recursive: true);
+    if (!_cacheStillValid(f.id, generation)) return null;
     return _limited(() async {
+      if (!_cacheStillValid(f.id, generation)) return null;
       // 1) 优先取电脑端保存的缩略图（备份时手机上传，≤50KB）
       try {
         Uint8List? bytes =
             await _run((api, base) => api.fetchFileBytes(f.id, kind: 'thumb', maxBytes: 2 * 1024 * 1024));
+        if (!_cacheStillValid(f.id, generation)) return null;
         if (bytes != null && bytes.isNotEmpty && looksLikeImageBytes(bytes)) {
           if (bytes.length > kThumbMaxBytes) {
             // 旧版本上传的缩略图超过 50KB：本地重新压缩到 50KB 以内并回传电脑端替换
             bytes = await _compressThumb(bytes);
           }
           if (bytes != null && bytes.isNotEmpty && bytes.length <= kThumbMaxBytes) {
-            await _writeThumbCache(cache, bytes);
-            return cache;
+            final saved = await _writeThumbCache(cache, bytes, fileId: f.id, generation: generation);
+            return saved ? cache : null;
           }
         }
       } catch (_) {
@@ -413,10 +455,11 @@ class BackupRepository extends ChangeNotifier {
       // 2) 旧备份没有缩略图：图片下载原图 → 本地生成 ≤50KB 缩略图缓存并传回电脑端，下次即可秒开
       if (f.isVideo) return null;
       try {
-        final original = await ensureOriginal(f);
+        final original = await ensureOriginal(f, generation: generation);
         final thumbBytes = await _buildThumbJpeg(original);
         if (thumbBytes != null && thumbBytes.isNotEmpty && thumbBytes.length <= kThumbMaxBytes) {
-          await _writeThumbCache(cache, thumbBytes);
+          final saved = await _writeThumbCache(cache, thumbBytes, fileId: f.id, generation: generation);
+          if (!saved) return null;
           try {
             await _run((api, base) => api.uploadThumbnail(f.id, thumbBytes));
           } catch (_) {
@@ -425,18 +468,43 @@ class BackupRepository extends ChangeNotifier {
           return cache;
         }
         // 无法生成缩略图（如 HEIC）：直接用原图文件显示（显示时降采样）
-        return original;
+        return _cacheStillValid(f.id, generation) ? original : null;
       } catch (_) {
         return null;
       }
     });
   }
 
-  Future<void> _writeThumbCache(File cache, Uint8List bytes) async {
+  Future<bool> _writeThumbCache(
+    File cache,
+    Uint8List bytes, {
+    required String fileId,
+    required int generation,
+  }) async {
     final tmp = File('${cache.path}.part');
-    await tmp.writeAsBytes(bytes, flush: true);
-    if (await cache.exists()) await cache.delete();
-    await tmp.rename(cache.path);
+    try {
+      await tmp.writeAsBytes(bytes, flush: true);
+      if (!_cacheStillValid(fileId, generation)) {
+        try {
+          await tmp.delete();
+        } catch (_) {}
+        return false;
+      }
+      if (await cache.exists()) await cache.delete();
+      await tmp.rename(cache.path);
+      if (!_cacheStillValid(fileId, generation)) {
+        try {
+          await cache.delete();
+        } catch (_) {}
+        return false;
+      }
+      return true;
+    } catch (_) {
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } catch (_) {}
+      return false;
+    }
   }
 
   /// 读取文件头校验缓存：不能是 HTML 网页，图片必须是合法图片头
@@ -483,8 +551,15 @@ class BackupRepository extends ChangeNotifier {
   }
 
   /// 获取原图/原视频本地文件（已下载且大小一致时直接复用缓存）
-  Future<File> ensureOriginal(BackedUpFile f, {void Function(int received, int total)? onProgress}) async {
+  Future<File> ensureOriginal(
+    BackedUpFile f, {
+    void Function(int received, int total)? onProgress,
+    int? generation,
+  }) async {
+    final gen = generation ?? _cacheGeneration;
+    if (!_cacheStillValid(f.id, gen)) throw SyncException('文件已删除或缓存已清除，请重试');
     final dest = await _originalFile(f);
+    if (!_cacheStillValid(f.id, gen)) throw SyncException('文件已删除或缓存已清除，请重试');
     if (await dest.exists()) {
       final len = await dest.length();
       if (len > 0 && (f.size <= 0 || len == f.size) && await _isValidCachedOriginal(dest, f)) return dest;
@@ -493,7 +568,115 @@ class BackupRepository extends ChangeNotifier {
       } catch (_) {}
     }
     await _run((api, base) => api.downloadFile(f.id, dest, onProgress: onProgress));
+    if (!_cacheStillValid(f.id, gen)) {
+      try {
+        await dest.delete();
+      } catch (_) {}
+      throw SyncException('文件已删除或缓存已清除，请重试');
+    }
     return dest;
+  }
+
+  /// 清空本机缓存（缩略图与缓存的原图/原视频）；不影响电脑端备份、配对和手机相册。
+  Future<void> clearCache() async {
+    _cacheGeneration += 1;
+    _thumbFutures.clear();
+    _thumbRetryAt.clear();
+    final root = await _cacheRoot();
+    _tempDir = null;
+    try {
+      if (await root.exists()) await root.delete(recursive: true);
+    } catch (_) {
+      /* 缓存目录被占用或已删除时忽略；下次读取会重新创建 */
+    }
+    _safeNotify();
+  }
+
+  /// 删除单个文件的本机缓存（缩略图、原图/原视频及其 .part 临时文件）。
+  Future<void> _evictCachedFile(BackedUpFile f) async {
+    _evictedFileIds.add(f.id);
+    _thumbFutures.remove(f.id);
+    _thumbRetryAt.remove(f.id);
+    try {
+      final root = await _cacheRoot();
+      final thumbsDir = Directory('${root.path}/thumbs');
+      if (await thumbsDir.exists()) {
+        await for (final entity in thumbsDir.list()) {
+          if (entity is File) {
+            final name = entity.uri.pathSegments.last;
+            if (name == '${f.id}.jpg' || name == '${f.id}.jpg.part') {
+              try {
+                await entity.delete();
+              } catch (_) {}
+            }
+          }
+        }
+      }
+      final originalsDir = Directory('${root.path}/originals');
+      if (await originalsDir.exists()) {
+        await for (final entity in originalsDir.list()) {
+          if (entity is File) {
+            final name = entity.uri.pathSegments.last;
+            if (name.startsWith('${f.id}_')) {
+              try {
+                await entity.delete();
+              } catch (_) {}
+            }
+          }
+        }
+      }
+    } catch (_) {
+      /* 删除缓存失败不影响电脑端已删除的结果，可由「清除缓存数据」兜底 */
+    }
+  }
+
+  void _removeFilesFromState(Set<String> removedIds) {
+    final removed = _files.where((f) => removedIds.contains(f.id)).toList();
+    if (removed.isEmpty) return;
+    _files = _files.where((f) => !removedIds.contains(f.id)).toList();
+    _total = _total > removed.length ? _total - removed.length : 0;
+    final byDevice = <String, int>{};
+    for (final f in removed) {
+      byDevice[f.deviceId] = (byDevice[f.deviceId] ?? 0) + 1;
+    }
+    _sources = _sources
+        .map((s) {
+          final drop = byDevice[s.deviceId] ?? 0;
+          if (drop == 0) return s;
+          return DeviceSource(
+            deviceId: s.deviceId,
+            deviceName: s.deviceName,
+            deviceModel: s.deviceModel,
+            fileCount: s.fileCount > drop ? s.fileCount - drop : 0,
+          );
+        })
+        .where((s) => s.fileCount > 0)
+        .toList();
+  }
+
+  /// 删除电脑端备份文件并清理本机对应缓存；单个失败不影响其他文件。
+  Future<DeleteOutcome> deleteFiles(
+    List<BackedUpFile> targets, {
+    void Function(int done, int total, String name)? onProgress,
+  }) async {
+    var deleted = 0;
+    final failures = <String>[];
+    final removedIds = <String>{};
+    for (var i = 0; i < targets.length; i++) {
+      final f = targets[i];
+      onProgress?.call(i, targets.length, f.name);
+      try {
+        await _run((api, base) => api.deleteFile(f.id));
+        await _evictCachedFile(f);
+        removedIds.add(f.id);
+        deleted++;
+      } catch (e) {
+        failures.add('${f.name}：${_describe(e)}');
+      }
+    }
+    if (removedIds.isNotEmpty) _removeFilesFromState(removedIds);
+    _safeNotify();
+    return DeleteOutcome(deleted: deleted, failures: failures);
   }
 
   /// 下载并恢复到手机相册（图片存入相册，视频存入视频相册）

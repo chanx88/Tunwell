@@ -141,11 +141,15 @@ class BackupStore {
   }
 
   findBySha(sha256: string): SyncFileInfo | null {
-    return this.files.get(sha256) || null;
+    const found = this.files.get(sha256) || null;
+    return found && this.isAvailable(found) ? found : null;
   }
 
   listRecent(limit = 20): SyncFileInfo[] {
-    return [...this.files.values()].sort((a, b) => b.backedUpAt - a.backedUpAt).slice(0, Math.max(0, limit));
+    return [...this.files.values()]
+      .filter((f) => this.isAvailable(f))
+      .sort((a, b) => b.backedUpAt - a.backedUpAt)
+      .slice(0, Math.max(0, limit));
   }
 
   /**
@@ -167,6 +171,7 @@ class BackupStore {
   ): { items: SyncFileInfo[]; total: number } {
     const resolve = opts.resolve || ((f: SyncFileInfo) => f);
     const all = [...this.files.values()]
+      .filter((f) => this.isAvailable(f))
       .map(resolve)
       .filter((f) => !opts.deviceId || f.deviceId === opts.deviceId)
       .filter((f) => opts.model === undefined || (f.deviceModel || '') === opts.model)
@@ -184,6 +189,7 @@ class BackupStore {
     const resolve = opts.resolve || ((f: SyncFileInfo) => f);
     const map = new Map<string, SyncFileSource>();
     for (const raw of this.files.values()) {
+      if (!this.isAvailable(raw)) continue;
       const f = resolve(raw);
       if (opts.type && mediaKindOf(f) !== opts.type) continue;
       const key = f.deviceId || 'unknown';
@@ -230,6 +236,58 @@ class BackupStore {
     }
   }
 
+  /**
+   * 备份原文件是否仍在备份目录中。用户在电脑上直接删除文件后目录会被保留，
+   * 这类条目不应再出现在手机列表或提供缩略图；索引不主动删除，文件恢复后即可重新出现。
+   */
+  isAvailable(entry: SyncFileInfo): boolean {
+    const abs = this.filePathOf(entry);
+    if (!abs) return false;
+    try {
+      return fs.statSync(abs).isFile();
+    } catch {
+      return false;
+    }
+  }
+
+  /** 删除一个已备份文件：原文件、缩略图缓存与索引条目；索引落盘失败时返回失败。 */
+  async deleteById(
+    id: string
+  ): Promise<{ ok: true; entry: SyncFileInfo } | { ok: false; code: 'FILE_NOT_FOUND' | 'DELETE_FAILED'; error: string }> {
+    const entry = this.getById(id);
+    if (!entry) return { ok: false, code: 'FILE_NOT_FOUND', error: '文件不存在或已删除' };
+    const abs = this.filePathOf(entry);
+    if (!abs) return { ok: false, code: 'DELETE_FAILED', error: '文件路径无效，无法删除' };
+    try {
+      fs.rmSync(abs, { force: true });
+    } catch (err) {
+      return {
+        ok: false,
+        code: 'DELETE_FAILED',
+        error: `删除电脑端文件失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    const thumb = this.thumbPathOf(entry.id);
+    if (thumb) {
+      try {
+        fs.rmSync(thumb, { force: true });
+      } catch {
+        /* thumbnail is derived cache; the file and index are already gone */
+      }
+    }
+    this.files.delete(entry.sha256);
+    try {
+      await this.persistIndex();
+    } catch (err) {
+      return {
+        ok: false,
+        code: 'DELETE_FAILED',
+        error: `更新备份索引失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    return { ok: true, entry };
+  }
+
   /** 原子写入缩略图（先写临时文件再 rename） */
   writeThumb(id: string, data: Buffer): boolean {
     const p = this.thumbPathOf(id);
@@ -249,9 +307,14 @@ class BackupStore {
   }
 
   stats(): { fileCount: number; totalBytes: number } {
+    let fileCount = 0;
     let totalBytes = 0;
-    for (const f of this.files.values()) totalBytes += f.size || 0;
-    return { fileCount: this.files.size, totalBytes };
+    for (const f of this.files.values()) {
+      if (!this.isAvailable(f)) continue;
+      fileCount += 1;
+      totalBytes += f.size || 0;
+    }
+    return { fileCount, totalBytes };
   }
 
   /** 在年/月目录下为文件名找一个不冲突的相对路径（统一 / 分隔） */
@@ -286,13 +349,31 @@ class BackupStore {
    */
   async finalize(partPath: string, meta: Omit<SyncFileInfo, 'id' | 'relPath' | 'backedUpAt'>): Promise<{ existed: boolean; entry: SyncFileInfo }> {
     const existing = this.files.get(meta.sha256);
-    if (existing) {
+    if (existing && this.isAvailable(existing)) {
       try {
         fs.rmSync(partPath, { force: true });
       } catch {
         /* ignore */
       }
       return { existed: true, entry: existing };
+    }
+    if (existing) {
+      // A previously indexed file was removed from disk directly: drop the stale
+      // index entry and thumbnail so this upload can restore the content.
+      this.files.delete(existing.sha256);
+      const staleThumb = this.thumbPathOf(existing.id);
+      if (staleThumb) {
+        try {
+          fs.rmSync(staleThumb, { force: true });
+        } catch {
+          /* ignore */
+        }
+      }
+      try {
+        await this.persistIndex();
+      } catch {
+        /* the new finalize below persists the index again */
+      }
     }
 
     const relPath = this.allocateRelPath(meta.name, meta.mtime);

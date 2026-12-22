@@ -340,6 +340,16 @@ class SyncApi {
     return FilePage.fromJson(json);
   }
 
+  /// 删除电脑端已备份文件（原文件 + 索引 + 缩略图）；电脑端已不存在时视为已删除。
+  Future<void> deleteFile(String fileId) async {
+    try {
+      await _request('DELETE', '/api/files/$fileId');
+    } on SyncException catch (e) {
+      if (e.code == 'FILE_NOT_FOUND') return;
+      rethrow;
+    }
+  }
+
   /// 上传缩略图（JPEG）；失败返回 false，不影响备份本身。
   /// 固定域名隧道被分流返回网页 / 网关错误时自动重试。
   Future<bool> uploadThumbnail(String fileId, Uint8List data) async {

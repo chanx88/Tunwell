@@ -178,6 +178,17 @@ void main() {
             res.headers.contentType = ContentType.json;
             res.write(jsonEncode({'ok': true}));
           }
+        } else if (req.uri.path == '/api/files/f7' && req.method == 'DELETE') {
+          res.statusCode = 404;
+          res.headers.contentType = ContentType.json;
+          res.write(jsonEncode({'error': '文件不存在或已删除', 'code': 'FILE_NOT_FOUND'}));
+        } else if (req.uri.path == '/api/files/f8' && req.method == 'DELETE') {
+          res.headers.contentType = ContentType.json;
+          res.write(jsonEncode({'ok': true, 'fileId': 'f8'}));
+        } else if (req.uri.path == '/api/files/f9' && req.method == 'DELETE') {
+          res.statusCode = 500;
+          res.headers.contentType = ContentType.json;
+          res.write(jsonEncode({'error': '删除电脑端文件失败', 'code': 'DELETE_FAILED'}));
         } else if (req.uri.path == '/api/files/f6/thumb') {
           // 状态码 200 但内容不是图片（例如纯文本/JSON 错误页）
           res.headers.contentType = ContentType.text;
@@ -239,6 +250,20 @@ void main() {
       final ok = await a.uploadThumbnail('f5', jpeg);
       expect(ok, isTrue);
       expect(hits['PUT /api/files/f5/thumb'], 2);
+      a.close();
+    });
+
+    test('删除文件：成功或电脑端已不存在都视为成功，服务端错误抛出', () async {
+      final a = api();
+      await a.deleteFile('f8');
+      expect(hits['DELETE /api/files/f8'], 1);
+      await a.deleteFile('f7');
+      expect(hits['DELETE /api/files/f7'], 1);
+      await expectLater(
+        a.deleteFile('f9'),
+        throwsA(isA<SyncException>().having((e) => e.code, 'code', 'DELETE_FAILED')),
+      );
+      expect(hits['DELETE /api/files/f9'], 1);
       a.close();
     });
 

@@ -39,6 +39,7 @@ class _SettingsPageState extends State<SettingsPage> {
   String? _pairError;
   bool _ignoringBattery = true;
   bool _showRepair = false;
+  bool _clearingCache = false;
 
   SettingsStore get store => widget.store;
 
@@ -85,6 +86,36 @@ class _SettingsPageState extends State<SettingsPage> {
       if (mounted) setState(() => _ignoringBattery = ok);
     } catch (_) {
       /* ignore */
+    }
+  }
+
+  Future<void> _clearCache() async {
+    if (_clearingCache) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('清除缓存数据？'),
+        content: const Text('将删除手机上缓存的缩略图和原图，之后会重新从电脑加载。电脑端备份和手机相册里的照片不受影响。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('清除')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _clearingCache = true);
+    try {
+      await _repo.clearCache();
+      // 清掉 Flutter 内存里的图片缓存，确保返回首页后重新从电脑加载，而不是显示旧解码结果。
+      PaintingBinding.instance.imageCache
+        ..clear()
+        ..clearLiveImages();
+      if (!mounted) return;
+      _snack('已清除缓存数据');
+    } catch (e) {
+      if (mounted) _snack('清除缓存失败：$e');
+    } finally {
+      if (mounted) setState(() => _clearingCache = false);
     }
   }
 
@@ -867,6 +898,16 @@ class _SettingsPageState extends State<SettingsPage> {
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute(builder: (_) => CleanupPage(store: store)),
             ),
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: Icon(Icons.cleaning_services_outlined, color: theme.colorScheme.primary),
+            title: const Text('清除缓存数据', style: TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: const Text('删除手机上缓存的缩略图和原图，不影响电脑端备份'),
+            trailing: _clearingCache
+                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.chevron_right_rounded),
+            onTap: _clearingCache ? null : _clearCache,
           ),
         ],
       ),

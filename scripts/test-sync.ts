@@ -686,6 +686,57 @@ async function upload(
     raw = await reqRaw(port2, 'GET', `/api/files/${imgB1.fileId}/thumb`);
     check(raw.status === 401, '未授权不能读取缩略图');
 
+    console.log('删除备份文件与隐藏缺失文件:');
+    r = await req(port2, 'DELETE', `/api/files/${imgB1.fileId}`);
+    check(r.status === 401, '未授权不能删除备份文件');
+    r = await req(port2, 'DELETE', '/api/files/not-exist', { token });
+    check(r.status === 404 && r.json.code === 'FILE_NOT_FOUND', '删除不存在的文件返回 404');
+
+    // 模拟用户在电脑上直接删掉备份文件（不经过接口）：列表隐藏，缩略图不再返回
+    const missingB2 = path.join(backupDir, ...String(imgB2.relPath).split('/'));
+    fs.rmSync(missingB2, { force: true });
+    r = await req(port2, 'GET', '/api/files?limit=100', { token });
+    check(
+      r.status === 200 && r.json.total === 8 && !r.json.files.some((f: any) => f.fileId === imgB2.fileId),
+      '电脑上手动删除原文件后，列表不再返回该条目'
+    );
+    raw = await reqRaw(port2, 'GET', `/api/files/${imgB2.fileId}/thumb`, { token });
+    check(raw.status === 404 && JSON.parse(raw.body.toString()).code === 'FILE_MISSING', '原文件缺失时不再返回缩略图');
+    r = await req(port2, 'GET', '/api/files?limit=100', { token });
+    check(
+      r.status === 200 && r.json.sources.find((x: any) => x.deviceId === deviceIdB && x.fileCount === 2),
+      '手动删除后的来源统计也不再计入缺失文件'
+    );
+
+    const b1Abs = path.join(backupDir, ...String(imgB1.relPath).split('/'));
+    r = await req(port2, 'DELETE', `/api/files/${imgB1.fileId}`, { token });
+    check(r.status === 200 && r.json.ok === true && r.json.fileId === imgB1.fileId, '手机端删除备份文件成功');
+    check(!fs.existsSync(b1Abs), '删除后电脑磁盘上的原文件被移除');
+    check(
+      !fs.existsSync(path.join(backupDir, '.tunwell', 'thumbs', `${imgB1.fileId}.jpg`)),
+      '删除后电脑端缩略图缓存被清理'
+    );
+    raw = await reqRaw(port2, 'GET', `/api/files/${imgB1.fileId}/content`, { token });
+    check(raw.status === 404 && JSON.parse(raw.body.toString()).code === 'FILE_NOT_FOUND', '删除后原文件接口返回 404');
+    raw = await reqRaw(port2, 'GET', `/api/files/${imgB1.fileId}/thumb`, { token });
+    check(raw.status === 404 && JSON.parse(raw.body.toString()).code === 'FILE_NOT_FOUND', '删除后缩略图接口返回 404');
+    r = await req(port2, 'GET', '/api/files?limit=100', { token });
+    check(
+      r.status === 200 && r.json.total === 7 && !r.json.files.some((f: any) => f.fileId === imgB1.fileId),
+      '删除后列表与总数同步减少'
+    );
+    check(svc.getFileById(imgB1.fileId) === null, '删除后索引条目被移除');
+    r = await req(port2, 'GET', '/api/me', { token });
+    check(r.status === 200 && r.json.fileCount === 7, '/api/me 的文件数排除缺失与已删除文件');
+    r = await req(port2, 'DELETE', `/api/files/${imgB1.fileId}`, { token });
+    check(r.status === 404 && r.json.code === 'FILE_NOT_FOUND', '重复删除返回 404（手机端视为已删除）');
+
+    const reB2 = await upload(port2, '', tokenB, 'xiaomi2.jpg', makeBuffer(4100, 8));
+    check(reB2.init.status === 200 && reB2.init.json.existed === false, '手动删除原文件后重新上传相同内容不会误判为已存在');
+    const reB2Rel = String(reB2.complete?.json?.relPath ?? '');
+    const reB2Path = reB2Rel ? path.join(backupDir, ...reB2Rel.split('/')) : '';
+    check(reB2.complete?.status === 200 && reB2Path !== '' && fs.existsSync(reB2Path), '重新上传的相同内容按新文件落盘');
+
     console.log('设备移除与配对锁定:');
     check(svc.removeDevice(deviceId) === true, 'removeDevice 移除已配对设备');
     r = await req(port2, 'GET', '/api/me', { token });
