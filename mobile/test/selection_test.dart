@@ -267,6 +267,18 @@ void main() {
       a.close();
     });
 
+    test('删除文件：电脑端版本过旧不支持删除时给出明确提示', () async {
+      final a = api();
+      await expectLater(
+        a.deleteFile('f-old'),
+        throwsA(isA<DeleteUnsupportedException>()
+            .having((e) => e.code, 'code', 'DELETE_UNSUPPORTED')
+            .having((e) => e.message, 'message', contains('电脑端相坞版本过旧'))),
+      );
+      expect(hits['DELETE /api/files/f-old'], 1);
+      a.close();
+    });
+
     test('缩略图接口始终返回非图片内容时重试后报错，而不是当成图片返回', () async {
       final a = api();
       await expectLater(

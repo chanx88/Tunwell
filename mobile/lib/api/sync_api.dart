@@ -40,6 +40,13 @@ class EndpointChangedException extends SyncException {
   ]);
 }
 
+/// 电脑端版本过旧、不支持删除备份（旧版服务没有 `DELETE /api/files/:id`，返回 404 Not Found）
+class DeleteUnsupportedException extends SyncException {
+  DeleteUnsupportedException([
+    super.message = '电脑端相坞版本过旧，不支持删除备份。请在电脑上更新并重启相坞后再试',
+  ]) : super(code: 'DELETE_UNSUPPORTED', status: 404);
+}
+
 /// 当服务端返回的不是备份服务 JSON（网页 / 网关错误页 / 纯文本）时，结合状态码与响应体
 /// 给出可操作的错误提示。纯函数，便于单测。
 SyncException failureForNonJsonResponse({
@@ -346,6 +353,11 @@ class SyncApi {
       await _request('DELETE', '/api/files/$fileId');
     } on SyncException catch (e) {
       if (e.code == 'FILE_NOT_FOUND') return;
+      // 旧版电脑端没有删除接口，会返回 404（JSON NOT_FOUND 或网关/纯文本 404）；
+      // 此时给出「电脑端版本过旧」的明确提示，而不是误导性的「服务器地址路径不正确」。
+      if (e is EndpointChangedException && e.message.contains('HTTP 404')) {
+        throw DeleteUnsupportedException();
+      }
       rethrow;
     }
   }
