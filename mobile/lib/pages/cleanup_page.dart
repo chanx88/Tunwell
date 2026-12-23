@@ -11,12 +11,12 @@ import '../services/backup_repository.dart';
 import '../services/cleanup_service.dart';
 import '../services/settings_store.dart';
 
-/// 清理手机原片：列出「已经备份到电脑」的手机照片/视频，勾选后删除手机上的原片释放空间。
+/// 清理已备份照片：列出「已经备份到电脑」的手机照片/视频，勾选后同时删除手机上的原片和电脑上的备份。
 ///
 /// 安全规则：
 /// - 只列出本地备份记录里有的文件，并且删除前会与电脑端备份列表逐一核对，核对不上的不允许删除；
-/// - 删除只影响手机相册，电脑上的备份不受影响，之后仍可在首页「我的备份」里恢复到手机；
-/// - 删除前二次确认，实际删除由系统弹窗确认。
+/// - 删除时先经系统弹窗确认删除手机原片，成功后再删除电脑上对应的备份文件；
+/// - 删除前二次确认，实际删除手机原片由系统弹窗确认；手机取消确认时电脑端不做任何删除。
 class CleanupPage extends StatefulWidget {
   const CleanupPage({super.key, required this.store});
 
@@ -152,18 +152,19 @@ class _CleanupPageState extends State<CleanupPage> {
       if (images > 0) '$images 张照片',
       if (videos > 0) '$videos 个视频',
     ].join('、');
+    final remoteCount = targets.expand((e) => e.remoteFiles).map((f) => f.id).toSet().length;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('删除手机上的原片？'),
+        title: const Text('同时删除手机和电脑上的文件？'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('将永久删除手机上的 $parts（共 ${formatBytes(totalBytes)}），不会进入系统回收站。'),
+            Text('将从手机上永久删除 $parts（共 ${formatBytes(totalBytes)}），并同时删除电脑上对应的 $remoteCount 个备份文件。'),
             const SizedBox(height: 10),
             Text(
-              '电脑上的备份不受影响，之后仍可在「我的备份」里把文件恢复到手机相册。',
+              '删除手机原片时会弹出系统确认；此操作不可恢复，不会进入系统回收站。',
               style: TextStyle(fontSize: 13, color: Theme.of(ctx).colorScheme.onSurfaceVariant),
             ),
           ],
@@ -187,13 +188,33 @@ class _CleanupPageState extends State<CleanupPage> {
     if (confirmed != true || !mounted) return;
     setState(() => _deleting = true);
     try {
+      // 先删除手机原片（系统弹窗确认）；用户取消时电脑端不做任何删除
       final deletedIds = await deleteLocalAssets(targets);
       final deletedSet = deletedIds.toSet();
       final deleted = targets.where((t) => deletedSet.contains(t.assetId)).toList();
-      final deletedKeys = deleted.map((e) => e.key).toSet();
-      if (deletedKeys.isNotEmpty) {
-        await store.removeBackedUpEntries(deletedKeys);
+      if (deleted.isEmpty) {
+        if (!mounted) return;
+        setState(() => _deleting = false);
+        _snack('未删除任何文件（可能已取消系统确认）');
+        return;
       }
+      // 再删除电脑端对应的备份文件（与手机实际删除的原片一一对应）
+      final remoteById = <String, BackedUpFile>{};
+      for (final item in deleted) {
+        for (final f in item.remoteFiles) {
+          remoteById[f.id] = f;
+        }
+      }
+      var outcome = DeleteOutcome(deleted: 0, failures: const []);
+      if (remoteById.isNotEmpty) {
+        try {
+          outcome = await _repo.deleteFiles(remoteById.values.toList());
+        } catch (e) {
+          outcome = DeleteOutcome(deleted: 0, failures: ['电脑端删除失败：${_describe(e)}']);
+        }
+      }
+      final deletedKeys = deleted.map((e) => e.key).toSet();
+      await store.removeBackedUpEntries(deletedKeys);
       if (!mounted) return;
       setState(() {
         _deleting = false;
@@ -201,12 +222,19 @@ class _CleanupPageState extends State<CleanupPage> {
         _selected.removeAll(deletedKeys);
       });
       final freed = deleted.fold<int>(0, (n, e) => n + e.size);
-      if (deleted.isEmpty) {
-        _snack('未删除任何文件（可能已取消系统确认）');
+      final remoteDeleted = outcome.deleted;
+      final remoteFailed = outcome.failures.length;
+      if (remoteFailed > 0) {
+        _snack(
+          '已删除手机 ${deleted.length} 个原片（释放约 ${formatBytes(freed)}）；'
+          '电脑端删除成功 $remoteDeleted 个、失败 $remoteFailed 个：${outcome.failures.first}（可在「我的备份」里重试）',
+        );
       } else if (deleted.length < targets.length) {
-        _snack('已删除 ${deleted.length} 个原片（约 ${formatBytes(freed)}），另有 ${targets.length - deleted.length} 个未删除');
+        _snack(
+          '已删除手机 ${deleted.length} 个原片、电脑端 $remoteDeleted 个备份，另有 ${targets.length - deleted.length} 个未删除',
+        );
       } else {
-        _snack('已删除 ${deleted.length} 个原片，释放约 ${formatBytes(freed)}');
+        _snack('已删除手机 ${deleted.length} 个原片（释放约 ${formatBytes(freed)}）和电脑端 $remoteDeleted 个备份');
       }
     } catch (e) {
       if (!mounted) return;
@@ -266,7 +294,7 @@ class _CleanupPageState extends State<CleanupPage> {
                             style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                           ),
                           Text(
-                            '只删除手机上的原片，电脑备份保留',
+                            '同时删除手机原片和电脑备份',
                             style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                           ),
                         ],
@@ -286,7 +314,7 @@ class _CleanupPageState extends State<CleanupPage> {
                               child: CircularProgressIndicator(strokeWidth: 2, color: theme.colorScheme.onError),
                             )
                           : const Icon(Icons.delete_outline_rounded, size: 18),
-                      label: Text(_deleting ? '删除中…' : '删除原片'),
+                      label: Text(_deleting ? '删除中…' : '删除'),
                     ),
                   ],
                 ),
@@ -380,7 +408,7 @@ class _CleanupPageState extends State<CleanupPage> {
           ),
           const SizedBox(height: 6),
           Text(
-            '这里只列出已备份到电脑、并已和电脑端核对过的手机原片。删除只释放手机空间，电脑上的备份保留，随时可以恢复到手机相册。',
+            '这里只列出已备份到电脑、并已和电脑端核对过的手机原片。删除时会同时删除手机上的原片和电脑上的备份，释放手机空间；操作不可恢复。',
             style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.4),
           ),
           if (_unverified > 0) ...[
@@ -425,7 +453,7 @@ class _CleanupPageState extends State<CleanupPage> {
               Text('手机里没有已备份的原片', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
               const SizedBox(height: 6),
               Text(
-                '先备份照片和视频到电脑，备份完成后这里会列出手机上的原片，可以勾选删除来释放手机空间。',
+                '先备份照片和视频到电脑，备份完成后这里会列出手机上的原片，可以勾选同时删除手机原片和电脑备份。',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.45),
               ),

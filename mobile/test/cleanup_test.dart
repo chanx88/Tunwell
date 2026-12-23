@@ -99,6 +99,118 @@ void main() {
       expect(scan.unverifiedCount, 0);
       expect(scan.staleKeys, isEmpty);
     });
+
+    test('匹配时返回电脑端对应的备份文件，供双端删除使用', () {
+      final f1 = _remoteFile(id: 'f1', name: 'IMG_0001 (1).jpg', size: 1000, sha256: 'aa' * 32);
+      final f2 = _remoteFile(id: 'f2', name: 'VID_0001.mp4', size: 9000, sha256: 'bb' * 32);
+      final index = RemoteBackupIndex.fromFiles([f1, f2]);
+
+      final matched = index.matchFiles(name: 'IMG_0001.jpg', size: 1000, sha256: 'aa' * 32);
+      expect(matched.map((f) => f.id), ['f1']);
+      expect(index.matchFiles(name: 'IMG_0001.jpg', size: 1000, sha256: 'cc' * 32), isEmpty);
+      expect(index.matchFiles(name: 'VID_0001.mp4', size: 9000).map((f) => f.id), ['f2']);
+      expect(index.matchFiles(name: 'VID_0001.mp4', size: 1), isEmpty);
+    });
+
+    test('匹配电脑端文件时同样只认本机设备的备份', () {
+      final other = _remoteFile(id: 'f1', name: 'IMG_0001.jpg', size: 1000, sha256: 'aa' * 32, deviceId: 'other-device');
+      final mine = _remoteFile(id: 'f2', name: 'IMG_0002.jpg', size: 2000, sha256: 'bb' * 32, deviceId: 'dev-1');
+      final index = RemoteBackupIndex.fromFiles([other, mine], deviceId: 'dev-1');
+      expect(index.matchFiles(name: 'IMG_0001.jpg', size: 1000, sha256: 'aa' * 32), isEmpty);
+      expect(index.matchFiles(name: 'IMG_0002.jpg', size: 2000, sha256: 'bb' * 32).map((f) => f.id), ['f2']);
+    });
+  });
+
+  group('删除电脑端备份：反向匹配手机原片', () {
+    test('解析本地备份记录 key', () {
+      expect(parseAssetKey('1000000018:1700000000000'), (assetId: '1000000018', modifiedMillis: 1700000000000));
+      expect(parseAssetKey('a:b:123'), (assetId: 'a:b', modifiedMillis: 123));
+      expect(parseAssetKey('no-colon'), isNull);
+      expect(parseAssetKey(':123'), isNull);
+      expect(parseAssetKey('a1:abc'), isNull);
+      expect(parseAssetKey('a1:'), isNull);
+    });
+
+    test('有 SHA-256 时按哈希匹配到手机原片记录', () {
+      final f = _remoteFile(id: 'f1', name: 'IMG_0001 (1).jpg', size: 1000, sha256: 'aa' * 32);
+      final matches = matchLocalRecords(
+        remoteFiles: [f],
+        backedUp: {'a1:100': 1, 'a2:200': 2},
+        backedUpSha: {'a1:100': 'bb' * 32, 'a2:200': 'aa' * 32},
+      );
+      expect(matches.length, 1);
+      expect(matches.single.remote.id, 'f1');
+      expect(matches.single.key, 'a2:200');
+      expect(matches.single.assetId, 'a2');
+    });
+
+    test('本地有 SHA-256 但哈希对不上时，不回退到文件名匹配', () {
+      final f = _remoteFile(id: 'f1', name: 'IMG_0001.jpg', size: 1000, sha256: 'aa' * 32);
+      final matches = matchLocalRecords(
+        remoteFiles: [f],
+        backedUp: {'a1:100': 1},
+        backedUpSha: {'a1:100': 'bb' * 32},
+        localFiles: {'a1:100': (name: 'IMG_0001.jpg', size: 1000)},
+      );
+      expect(matches, isEmpty);
+    });
+
+    test('本地旧记录没有 SHA-256 时按规范化文件名 + 大小匹配', () {
+      final f = _remoteFile(id: 'f1', name: 'IMG_0001 (2).jpg', size: 1000, sha256: 'aa' * 32);
+      final matches = matchLocalRecords(
+        remoteFiles: [f],
+        backedUp: {'a1:100': 1, 'a2:200': 2},
+        backedUpSha: const {},
+        localFiles: {
+          'a1:100': (name: 'IMG_0001.jpg', size: 1000),
+          'a2:200': (name: 'IMG_0001.jpg', size: 999),
+        },
+      );
+      expect(matches.length, 1);
+      expect(matches.single.key, 'a1:100');
+      expect(matches.single.assetId, 'a1');
+    });
+
+    test('同一个手机原片不会被多个电脑端文件重复匹配', () {
+      final f1 = _remoteFile(id: 'f1', name: 'IMG_0001.jpg', size: 1000, sha256: 'aa' * 32);
+      final f2 = _remoteFile(id: 'f2', name: 'IMG_0001.jpg', size: 1000, sha256: 'aa' * 32);
+      final matches = matchLocalRecords(
+        remoteFiles: [f1, f2],
+        backedUp: {'a1:100': 1},
+        backedUpSha: {'a1:100': 'aa' * 32},
+      );
+      expect(matches.length, 1);
+      expect(matches.single.remote.id, 'f1');
+    });
+
+    test('没有对应本地记录时不匹配，避免误删手机上的文件', () {
+      final f = _remoteFile(id: 'f1', name: 'IMG_0001.jpg', size: 1000, sha256: 'aa' * 32);
+      expect(
+        matchLocalRecords(
+          remoteFiles: [f],
+          backedUp: {'a1:100': 1},
+          backedUpSha: {'a1:100': 'bb' * 32},
+        ),
+        isEmpty,
+      );
+      expect(matchLocalRecords(remoteFiles: [f], backedUp: const {}, backedUpSha: const {}), isEmpty);
+      expect(matchLocalRecords(remoteFiles: const [], backedUp: {'a1:100': 1}, backedUpSha: const {}), isEmpty);
+    });
+
+    test('没有本地记录时 matchLocalAssets 不访问相册直接返回空', () async {
+      var loaded = 0;
+      final result = await matchLocalAssets(
+        remoteFiles: [_remoteFile(id: 'f1', sha256: 'aa' * 32)],
+        backedUp: const {},
+        backedUpSha: const {},
+        loadAsset: (id) async {
+          loaded++;
+          return null;
+        },
+      );
+      expect(result, isEmpty);
+      expect(loaded, 0);
+    });
   });
 
   group('清理原片：本地备份记录', () {

@@ -8,6 +8,7 @@ import 'package:photo_manager/photo_manager.dart';
 import '../models.dart';
 import '../services/backup_engine.dart';
 import '../services/backup_repository.dart';
+import '../services/cleanup_service.dart';
 import '../services/device_identity.dart';
 import '../services/native_bridge.dart';
 import '../services/settings_store.dart';
@@ -35,13 +36,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _autoChecking = false;
   bool _wasBusy = false;
 
-  // 多选：恢复到手机 / 删除电脑端备份
+  // 多选：恢复到手机 / 同时删除手机与电脑端文件
   bool _selecting = false;
   final Set<String> _selectedIds = {};
   bool _restoring = false;
   int _restoreDone = 0;
   int _restoreTotal = 0;
   bool _deleting = false;
+  bool _matchingLocal = false;
   int _deleteDone = 0;
   int _deleteTotal = 0;
 
@@ -223,7 +225,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _toggleSelect(BackedUpFile f) {
-    if (_restoring || _deleting) return;
+    if (_restoring || _deleting || _matchingLocal) return;
     setState(() {
       if (_selectedIds.contains(f.id)) {
         _selectedIds.remove(f.id);
@@ -235,7 +237,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _enterSelection(BackedUpFile f) {
-    if (_restoring || _deleting) return;
+    if (_restoring || _deleting || _matchingLocal) return;
     setState(() {
       _selecting = true;
       _selectedIds
@@ -261,7 +263,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _restoreSelected() async {
-    if (_restoring || _deleting) return;
+    if (_restoring || _deleting || _matchingLocal) return;
     final targets = _repo.files.where((f) => _selectedIds.contains(f.id)).toList();
     if (targets.isEmpty) return;
     setState(() {
@@ -298,17 +300,48 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _deleteSelected() async {
-    if (_deleting || _restoring) return;
+    if (_deleting || _restoring || _matchingLocal) return;
     final targets = _repo.files.where((f) => _selectedIds.contains(f.id)).toList();
     if (targets.isEmpty) return;
+    // 未授权相册时先请求权限，授权后才能在删除电脑端备份的同时删除手机原片
+    if (!_photoPermission) {
+      await _requestPermission();
+      if (!mounted) return;
+    }
+    setState(() {
+      _matchingLocal = true;
+      _deleteDone = 0;
+      _deleteTotal = targets.length;
+    });
+    var localMatches = const <LocalBackupMatch>[];
+    if (_photoPermission) {
+      try {
+        final s = store.settings;
+        localMatches = await matchLocalAssets(
+          remoteFiles: targets,
+          backedUp: s.backedUp,
+          backedUpSha: s.backedUpSha,
+          isCancelled: () => !mounted,
+        );
+      } catch (_) {
+        localMatches = const <LocalBackupMatch>[];
+      }
+    }
+    if (!mounted) return;
+    setState(() => _matchingLocal = false);
+    final localCount = localMatches.length;
     final theme = Theme.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('删除备份文件？'),
+        title: const Text('同时删除手机和电脑上的文件？'),
         content: Text(
-          '将从电脑端删除选中的 ${targets.length} 个备份文件，并清除手机上的缩略图和原图缓存。\n\n'
-          '此操作不可恢复。不会删除手机相册里的原片。',
+          localCount > 0
+              ? '将从电脑端删除选中的 ${targets.length} 个备份文件，并同时删除手机上对应的 $localCount 个原片。\n\n'
+                  '删除手机原片时会弹出系统确认；此操作不可恢复，不会进入系统回收站。'
+              : '将从电脑端删除选中的 ${targets.length} 个备份文件，并清除手机上的缩略图和原图缓存。\n\n'
+                  '${_photoPermission ? '手机上未找到对应的原片（可能已删除或不在本机）' : '未授权访问相册，无法同时删除手机原片'}，'
+                  '本次只删除电脑端备份。此操作不可恢复。',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
@@ -329,6 +362,27 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _deleteDone = 0;
       _deleteTotal = targets.length;
     });
+    // 先删除手机上的对应原片（系统弹窗确认）；用户在系统弹窗取消时整体中止，不删电脑端
+    final localDeletedKeys = <String>{};
+    if (localMatches.isNotEmpty) {
+      try {
+        final deletedIds = (await deleteLocalAssetIds(localMatches.map((m) => m.assetId))).toSet();
+        if (deletedIds.isEmpty) {
+          if (!mounted) return;
+          setState(() => _deleting = false);
+          _snack('未删除任何文件（可能已取消系统确认）');
+          return;
+        }
+        for (final m in localMatches) {
+          if (deletedIds.contains(m.assetId)) localDeletedKeys.add(m.key);
+        }
+      } catch (e) {
+        if (!mounted) return;
+        setState(() => _deleting = false);
+        _snack('删除手机原片失败：$e');
+        return;
+      }
+    }
     late final DeleteOutcome outcome;
     try {
       outcome = await _repo.deleteFiles(
@@ -344,22 +398,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       return;
     }
+    if (localDeletedKeys.isNotEmpty) {
+      await store.removeBackedUpEntries(localDeletedKeys);
+    }
     if (!mounted) return;
     setState(() {
       _deleting = false;
       _selecting = false;
       _selectedIds.clear();
     });
+    final localDeleted = localDeletedKeys.length;
+    final localPart = localDeleted > 0 ? '、手机 $localDeleted 个原片' : '';
     if (outcome.ok) {
-      _snack('已删除 ${outcome.deleted} 个备份文件');
+      _snack('已删除电脑端 ${outcome.deleted} 个备份$localPart');
     } else if (outcome.deleted > 0) {
-      _snack('已删除 ${outcome.deleted} 个，失败 ${outcome.failures.length} 个：${outcome.failures.first}');
+      _snack('已删除电脑端 ${outcome.deleted} 个$localPart，失败 ${outcome.failures.length} 个：${outcome.failures.first}');
     } else {
       await showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('删除失败'),
-          content: Text(outcome.failures.join('\n')),
+          title: Text(localDeleted > 0 ? '电脑端删除失败' : '删除失败'),
+          content: Text(
+            localDeleted > 0
+                ? '手机上的 $localDeleted 个原片已删除，但电脑端备份删除失败：\n${outcome.failures.join('\n')}'
+                : outcome.failures.join('\n'),
+          ),
           actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('知道了'))],
         ),
       );
@@ -367,7 +430,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _switchType(String type) async {
-    if (_restoring || _deleting) return;
+    if (_restoring || _deleting || _matchingLocal) return;
     if (_repo.mediaType == type) return;
     _exitSelection();
     setState(() {});
@@ -375,7 +438,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _switchModel(String? model) async {
-    if (_restoring || _deleting) return;
+    if (_restoring || _deleting || _matchingLocal) return;
     if (_repo.modelFilter == model) return;
     _exitSelection();
     setState(() {});
@@ -493,7 +556,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         children: [
           IconButton(
             tooltip: '取消选择',
-            onPressed: _restoring || _deleting ? null : () => setState(_exitSelection),
+            onPressed: _restoring || _deleting || _matchingLocal ? null : () => setState(_exitSelection),
             icon: const Icon(Icons.close_rounded),
           ),
           Expanded(
@@ -503,7 +566,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           ),
           TextButton(
-            onPressed: _restoring || _deleting
+            onPressed: _restoring || _deleting || _matchingLocal
                 ? null
                 : () => setState(() => allSelected ? _selectedIds.clear() : _selectAllLoaded()),
             child: Text(allSelected ? '取消全选' : '全选'),
@@ -837,7 +900,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Widget _buildSelectionBar(ThemeData theme) {
-    final busy = _restoring || _deleting;
+    final busy = _restoring || _deleting || _matchingLocal;
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
       decoration: BoxDecoration(
@@ -851,7 +914,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   child: Text(
                     _restoring
                         ? '正在恢复到手机 $_restoreDone/$_restoreTotal…'
-                        : '正在删除 $_deleteDone/$_deleteTotal…',
+                        : _matchingLocal
+                            ? '正在核对手机原片…'
+                            : '正在删除 $_deleteDone/$_deleteTotal…',
                     style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                   ),
                 ),
